@@ -14,7 +14,7 @@ except ImportError:
 
 
 def resolve_db_path() -> str:
-    return os.getenv("AEROSYNC_DB_PATH", "aerosync.db")
+    return (os.getenv("AEROSYNC_DB_PATH") or "").strip() or "aerosync.db"
 
 
 def fetch_recent_summary_stats(days: int = 7) -> Dict[str, Any]:

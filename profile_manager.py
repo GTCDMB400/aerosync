@@ -11,7 +11,8 @@ except ImportError:
 
 
 def resolve_db_path() -> str:
-    return os.getenv("AEROSYNC_DB_PATH", "aerosync.db")
+    # Treat blank .env values (from .env.example) as unset.
+    return (os.getenv("AEROSYNC_DB_PATH") or "").strip() or "aerosync.db"
 
 
 def get_db_connection():

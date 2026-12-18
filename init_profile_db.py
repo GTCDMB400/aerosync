@@ -10,7 +10,7 @@ except ImportError:
 
 
 def resolve_db_path() -> str:
-    return os.getenv("AEROSYNC_DB_PATH", "aerosync.db")
+    return (os.getenv("AEROSYNC_DB_PATH") or "").strip() or "aerosync.db"
 
 
 def init_athlete_profile_table():

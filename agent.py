@@ -88,11 +88,10 @@ def max_result_rows() -> int:
 
 def resolve_db_path() -> str:
     """Resolve which database to read, honouring AEROSYNC_DB_PATH."""
-    env_path = os.getenv("AEROSYNC_DB_PATH")
+    env_path = (os.getenv("AEROSYNC_DB_PATH") or "").strip()
     if env_path:
         return env_path
-    local = os.path.join(os.path.dirname(__file__), "aerosync.db")
-    return local
+    return os.path.join(os.path.dirname(__file__), "aerosync.db")
 
 
 def validate_read_only_query(query: str) -> str | None:

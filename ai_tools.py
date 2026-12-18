@@ -6,7 +6,7 @@ import sqlite3
 import os
 from datetime import datetime, timedelta
 
-DB_PATH = os.getenv("AEROSYNC_DB_PATH", "./aerosync.db")
+DB_PATH = (os.getenv("AEROSYNC_DB_PATH") or "").strip() or "./aerosync.db"
 
 def _get_db_connection():
     if not os.path.exists(DB_PATH):

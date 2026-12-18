@@ -22,16 +22,26 @@ except ImportError:
 
 def _resolve_secret_key() -> str:
     """Prefer JWT_SECRET from env/.env; else a stable local-only secret file."""
-    configured = os.getenv("JWT_SECRET")
+    configured = (os.getenv("JWT_SECRET") or "").strip()
     if configured:
         return configured
     secret_path = Path(__file__).resolve().parent.parent / ".jwt_secret_local"
     if secret_path.exists():
         existing = secret_path.read_text(encoding="utf-8").strip()
         if existing:
+            try:
+                os.chmod(secret_path, 0o600)
+            except OSError:
+                pass
             return existing
     generated = secrets.token_hex(32)
-    secret_path.write_text(generated + "\n", encoding="utf-8")
+    fd = os.open(
+        str(secret_path),
+        os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+        0o600,
+    )
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(generated + "\n")
     return generated
 
 

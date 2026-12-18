@@ -23,7 +23,7 @@ def fetch_and_save_all_activities():
     url = "https://www.strava.com/api/v3/athlete/activities"
     headers = {"Authorization": f"Bearer {ACCESS_TOKEN}"}
 
-    db_path = os.getenv("AEROSYNC_DB_PATH", "aerosync.db")
+    db_path = (os.getenv("AEROSYNC_DB_PATH") or "").strip() or "aerosync.db"
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
 

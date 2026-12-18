@@ -6,7 +6,7 @@ Adds conversation_messages, users, and user_sessions tables.
 import sqlite3
 import os
 
-DB_PATH = os.getenv("AEROSYNC_DB_PATH", "./aerosync.db")
+DB_PATH = (os.getenv("AEROSYNC_DB_PATH") or "").strip() or "./aerosync.db"
 
 def migrate_db():
     conn = sqlite3.connect(DB_PATH)
