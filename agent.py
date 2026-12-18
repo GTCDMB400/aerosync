@@ -34,6 +34,7 @@ import re
 import sqlite3
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from llm_client import chat_completion, get_llm_model
 
@@ -237,36 +238,76 @@ def resolve_activity_scope(conn) -> tuple[int | None, str]:
     return None, SCOPE_AMBIGUOUS
 
 
+#: Child tables keyed by ``activity_id`` that are cloned with the owner when present.
+OWNER_RELATED_TABLES = (
+    "activity_streams",
+    "activity_metrics",
+)
+
+
+def _readonly_file_uri(db_path: str) -> str:
+    """Build a ``file:`` URI with ``mode=ro`` for ATTACH / connect (uri=True)."""
+    abs_path = str(Path(db_path).resolve())
+    return "file:" + quote(abs_path, safe="/") + "?mode=ro"
+
+
 def _probe_activity_scope(db_path: str) -> tuple[int | None, str]:
     """Read ownership metadata from a short-lived read-only connection."""
-    probe = sqlite3.connect("file:" + db_path + "?mode=ro", uri=True)
+    probe = sqlite3.connect(_readonly_file_uri(db_path), uri=True)
     try:
         return resolve_activity_scope(probe)
     finally:
         probe.close()
 
 
-def _owner_scoped_memory_connection(db_path: str, owner: int):
-    """Build an in-memory DB containing only ``owner``'s activity rows.
+def _attached_table_exists(conn, schema: str, table: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM "
+        + schema
+        + ".sqlite_master WHERE type IN ('table', 'view') AND name = ? LIMIT 1",
+        (table,),
+    ).fetchone()
+    return row is not None
 
-    The on-disk database is attached read-only, filtered into a local
-    ``activities`` table, then detached. After detach, no connection handle
-    can reach other athletes' rows via ``main.activities``, brackets, or
-    comment-splitting tricks — those rows are simply not loaded.
+
+def _owner_scoped_memory_connection(db_path: str, owner: int):
+    """Build an in-memory DB containing only ``owner``'s activity data.
+
+    Opens a URI-enabled in-memory connection, ATTACHes the on-disk DB read-only,
+    copies filtered ``activities`` plus related tables keyed by those activity
+    ids, then DETACHes the source. Other athletes' rows never exist on the
+    query connection (schema-qualified / bracket / comment accessors included).
     """
-    mem = sqlite3.connect(":memory:")
-    # `owner` is an int — safe to interpolate into the AS SELECT.
-    uri = "file:" + db_path + "?mode=ro"
-    mem.execute("ATTACH DATABASE ? AS _aerosync_src", (uri,))
+    # uri=True is required so ATTACH of a file:…?mode=ro URI is parsed as a URI
+    # on default Python/SQLite builds (plain ":memory:" ignores URI filenames).
+    mem = sqlite3.connect("file:aerosync_owner_scope?mode=memory", uri=True)
+    owner_id = int(owner)
+    src = "_aerosync_src"
+    mem.execute("ATTACH DATABASE ? AS " + src, (_readonly_file_uri(db_path),))
     try:
         mem.execute(
             "CREATE TABLE activities AS "
-            "SELECT * FROM _aerosync_src.activities WHERE user_id = "
-            + str(int(owner))
+            "SELECT * FROM "
+            + src
+            + ".activities WHERE user_id = "
+            + str(owner_id)
         )
+        for table in OWNER_RELATED_TABLES:
+            if not _attached_table_exists(mem, src, table):
+                continue
+            # Restrict to activity ids already in the owner-only activities table.
+            mem.execute(
+                "CREATE TABLE "
+                + table
+                + " AS SELECT t.* FROM "
+                + src
+                + "."
+                + table
+                + " AS t "
+                "INNER JOIN activities AS a ON a.id = t.activity_id"
+            )
     finally:
-        mem.execute("DETACH DATABASE _aerosync_src")
-    # Ephemeral clone is query-only from the tool's perspective.
+        mem.execute("DETACH DATABASE " + src)
     mem.execute("PRAGMA query_only = ON")
     return mem
 
@@ -283,7 +324,7 @@ def open_scoped_connection(db_path):
     if mode == SCOPE_OWNER and owner is not None:
         return _owner_scoped_memory_connection(db_path, owner), owner, mode
 
-    conn = sqlite3.connect("file:" + db_path + "?mode=ro", uri=True)
+    conn = sqlite3.connect(_readonly_file_uri(db_path), uri=True)
     return conn, owner, mode
 
 

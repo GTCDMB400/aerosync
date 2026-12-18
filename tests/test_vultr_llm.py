@@ -339,7 +339,7 @@ def test_ask_aerosync_skips_answer_model_on_refusal(
     assert calls == []
 
 
-def _seed_multi_owner_db(tmp_path):
+def _seed_multi_owner_db(tmp_path, *, with_related: bool = False):
     import sqlite3
 
     db = tmp_path / "bypass.db"
@@ -352,6 +352,24 @@ def _seed_multi_owner_db(tmp_path):
         "INSERT INTO activities (id, user_id, distance_meters) VALUES (?, ?, ?)",
         [(1, 10, 100.0), (2, 99, 9999.0)],
     )
+    if with_related:
+        conn.execute(
+            "CREATE TABLE activity_streams ("
+            "activity_id INTEGER, time_seconds INTEGER, watts REAL)"
+        )
+        conn.execute(
+            "CREATE TABLE activity_metrics ("
+            "activity_id INTEGER PRIMARY KEY, training_stress_score REAL)"
+        )
+        conn.executemany(
+            "INSERT INTO activity_streams (activity_id, time_seconds, watts) "
+            "VALUES (?, ?, ?)",
+            [(1, 0, 200.0), (1, 1, 210.0), (2, 0, 900.0)],
+        )
+        conn.execute(
+            "INSERT INTO activity_metrics (activity_id, training_stress_score) "
+            "VALUES (1, 50.0), (2, 999.0)"
+        )
     conn.commit()
     conn.close()
     return db
@@ -385,3 +403,47 @@ def test_owner_scope_hides_other_athletes_structurally(
         assert "9999" not in out, (sql, out)
         # One owner row, sum distance 100.0
         assert "(1," in out or "(1, 100" in out, (sql, out)
+
+
+def test_owner_clone_attach_uses_uri_mode(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+):
+    """Memory connection must enable URI so file:?mode=ro ATTACH works."""
+    import agent as agent_mod
+
+    db = _seed_multi_owner_db(tmp_path)
+    monkeypatch.setenv("AEROSYNC_DB_PATH", str(db.resolve()))
+    monkeypatch.setenv("AEROSYNC_OWNER_USER_ID", "10")
+
+    conn, owner, mode = agent_mod.open_scoped_connection(str(db.resolve()))
+    try:
+        assert mode == agent_mod.SCOPE_OWNER
+        assert owner == 10
+        n = conn.execute("SELECT COUNT(*) FROM activities").fetchone()[0]
+        assert n == 1
+    finally:
+        conn.close()
+
+
+def test_owner_clone_includes_related_tables(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+):
+    import agent as agent_mod
+
+    db = _seed_multi_owner_db(tmp_path, with_related=True)
+    monkeypatch.setenv("AEROSYNC_DB_PATH", str(db))
+    monkeypatch.setenv("AEROSYNC_OWNER_USER_ID", "10")
+
+    streams = agent_mod.execute_sql_query(
+        "SELECT COUNT(*), SUM(watts) FROM activity_streams"
+    )
+    assert streams.startswith("Columns:")
+    assert "900" not in streams  # other athlete's stream watt sample
+    assert "(2," in streams or "(2, 410" in streams
+
+    metrics = agent_mod.execute_sql_query(
+        "SELECT training_stress_score FROM activity_metrics"
+    )
+    assert metrics.startswith("Columns:")
+    assert "999" not in metrics
+    assert "50" in metrics
