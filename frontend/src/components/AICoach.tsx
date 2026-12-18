@@ -29,7 +29,7 @@ export const AICoach: React.FC = () => {
     } catch (err: any) {
       setMessages((prev) => [
         ...prev,
-        { sender: 'ai', text: `Error: ${err.message || 'Failed to fetch response from Gemini agent.'}` }
+        { sender: 'ai', text: `Error: ${err.message || 'Failed to fetch response from AI agent.'}` }
       ]);
     } finally {
       setIsLoading(false);

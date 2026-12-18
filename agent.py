@@ -22,14 +22,14 @@ Owner resolution (single-athlete MVP)
 be determined, activity queries are refused rather than run unscoped.
 """
 
+import json
 import os
 import re
-import sys
 import sqlite3
-import warnings
 from pathlib import Path
-from google import genai
-from google.genai import types
+from typing import Any
+
+from llm_client import chat_completion, get_llm_model
 
 # Load .env before any module that reads AEROSYNC_* at import/call time.
 try:
@@ -49,8 +49,36 @@ except ImportError:
     def build_athlete_prompt_context():
         return "ATHLETE PROFILE: Default Athlete (Cycling, Swimming)"
 
-_CLIENT = None
-_SESSION_CHATS = {}
+#: Per-session OpenAI-style message lists (system + turns).
+_SESSION_MESSAGES: dict[str, list[dict[str, Any]]] = {}
+
+#: Cap tool round-trips so a misbehaving model cannot loop forever.
+MAX_TOOL_ROUNDS = 8
+
+#: OpenAI-compatible tool schema for the guarded SQL reader.
+EXECUTE_SQL_TOOL: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "execute_sql_query",
+        "description": (
+            "Run a single read-only SELECT against this athlete's activity data. "
+            "Use for precise biometric or volume numbers. Rejected if not a single "
+            "SELECT/WITH, or if it touches credential/profile tables."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "A single SQLite SELECT (or WITH … SELECT) statement.",
+                }
+            },
+            "required": ["query"],
+        },
+    },
+}
+
+AGENT_TOOLS = [EXECUTE_SQL_TOOL]
 
 # ---------------------------------------------------------------------------
 # Phase 0 security boundary
@@ -203,6 +231,14 @@ def execute_sql_query(query: str) -> str:
         conn.close()
 
 
+#: Controlled tool registry — only these names are callable by the model.
+AGENT_TOOL_MAP = {
+    "execute_sql_query": lambda **kwargs: execute_sql_query(
+        str(kwargs.get("query", "") or "")
+    ),
+}
+
+
 BASE_SYSTEM_INSTRUCTION = """
 You are AeroSync AI, an expert endurance coaching and athletic intelligence agent.
 When answering athletic queries (power, heart rate, volume, distance, pace):
@@ -212,6 +248,12 @@ When answering athletic queries (power, heart rate, volume, distance, pace):
 4. If the user asks for metrics or information not available in the database or unsupported by the platform (e.g., direct VO2max lab measurements, bike frame colors), clearly state that the data is not available or unsupported.
 5. Be concise, precise, and supportive.
 6. The SQL tool is read-only and scoped to this athlete. It accepts a single SELECT statement only. Write operations, DDL, multiple statements, credential tables, and other users' records are rejected. If a query is rejected, rewrite it as a single SELECT over the activities table rather than retrying the same statement.
+
+Privacy (mandatory):
+- Reason only over query-relevant summaries and aggregate metrics.
+- Never request or echo credentials, API keys, tokens, passwords, or auth material.
+- Do not include direct provider/athlete identifiers, GPS/route polylines, or raw stream samples in tool args or answers unless the athlete explicitly authorized that feature.
+- Prefer sport totals, averages, and peaks over raw row dumps.
 """
 
 
@@ -220,62 +262,113 @@ def get_full_system_instruction() -> str:
     return f"{BASE_SYSTEM_INSTRUCTION}\n\n{athlete_context}"
 
 
-def _get_client():
-    global _CLIENT
-    if _CLIENT is None:
-        api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-        _CLIENT = genai.Client(api_key=api_key)
-    return _CLIENT
+def _message_content_text(message) -> str:
+    content = getattr(message, "content", None)
+    if isinstance(content, str) and content.strip():
+        return content
+    return ""
 
 
-def _extract_text_safely(response) -> str:
-    """Extracts text directly from candidates to avoid SDK warnings on function calls."""
-    text_parts = []
-    if hasattr(response, "candidates") and response.candidates:
-        for cand in response.candidates:
-            if hasattr(cand, "content") and cand.content and hasattr(cand.content, "parts"):
-                for part in cand.content.parts:
-                    if hasattr(part, "text") and part.text:
-                        text_parts.append(part.text)
-
-    if text_parts:
-        return "".join(text_parts)
-
+def _dispatch_tool_call(name: str, arguments_json: str) -> str:
+    """Run a named tool from AGENT_TOOL_MAP; unknown names are refused."""
+    fn = AGENT_TOOL_MAP.get(name)
+    if fn is None:
+        return f"Rejected: unknown tool '{name}'. Only execute_sql_query is available."
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            if hasattr(response, "text") and response.text:
-                return response.text
-    except Exception:
-        pass
+        args = json.loads(arguments_json) if arguments_json else {}
+        if not isinstance(args, dict):
+            return "Rejected: tool arguments must be a JSON object."
+        return str(fn(**args))
+    except json.JSONDecodeError:
+        return "Rejected: tool arguments were not valid JSON."
+    except TypeError as exc:
+        return f"Rejected: invalid tool arguments ({exc})."
+    except Exception as exc:
+        return f"Tool error: {exc}"
 
-    return "Query executed successfully."
+
+def _assistant_message_dict(message) -> dict[str, Any]:
+    """Serialize an OpenAI assistant message (including tool_calls) for history."""
+    entry: dict[str, Any] = {
+        "role": "assistant",
+        "content": message.content if message.content is not None else "",
+    }
+    tool_calls = getattr(message, "tool_calls", None) or []
+    if tool_calls:
+        serialized = []
+        for tc in tool_calls:
+            serialized.append(
+                {
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {
+                        "name": tc.function.name,
+                        "arguments": tc.function.arguments or "{}",
+                    },
+                }
+            )
+        entry["tool_calls"] = serialized
+    return entry
+
+
+def clear_session(session_id: str) -> None:
+    """Drop in-memory session history (tests / explicit reset)."""
+    _SESSION_MESSAGES.pop(session_id, None)
 
 
 def run_agent_query(query: str, session_id: str = "default_session", **kwargs) -> str:
-    """Executes an agent query using Gemini with tool support and session memory."""
-    client = _get_client()
+    """Execute an agent query via Vultr chat completions with tool support."""
+    if session_id not in _SESSION_MESSAGES:
+        _SESSION_MESSAGES[session_id] = [
+            {"role": "system", "content": get_full_system_instruction()},
+        ]
 
-    config = types.GenerateContentConfig(
-        system_instruction=get_full_system_instruction(),
-        tools=[execute_sql_query],
-    )
-
-    if session_id not in _SESSION_CHATS:
-        _SESSION_CHATS[session_id] = client.chats.create(
-            model="gemini-flash-latest",
-            config=config
-        )
-
-    chat = _SESSION_CHATS[session_id]
+    messages = _SESSION_MESSAGES[session_id]
+    messages.append({"role": "user", "content": query})
 
     try:
-        response = chat.send_message(query)
-        return _extract_text_safely(response)
+        for _ in range(MAX_TOOL_ROUNDS):
+            response = chat_completion(
+                messages,
+                tools=AGENT_TOOLS,
+                tool_choice="auto",
+                model=kwargs.get("model") or get_llm_model(),
+            )
+            choice = response.choices[0]
+            message = choice.message
+            messages.append(_assistant_message_dict(message))
+
+            tool_calls = getattr(message, "tool_calls", None) or []
+            if not tool_calls:
+                text = _message_content_text(message)
+                return text if text else "Query executed successfully."
+
+            for tc in tool_calls:
+                result = _dispatch_tool_call(
+                    tc.function.name,
+                    tc.function.arguments or "{}",
+                )
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": result,
+                    }
+                )
+
+        return (
+            "Error executing query: tool call limit reached without a final answer. "
+            "Try a narrower question."
+        )
     except Exception as e:
         return f"Error executing query: {str(e)}"
 
 
 def _save_message(session_id: str, role: str, content: str):
     """Helper for manual message logging into session history."""
-    pass
+    if session_id not in _SESSION_MESSAGES:
+        _SESSION_MESSAGES[session_id] = [
+            {"role": "system", "content": get_full_system_instruction()},
+        ]
+    mapped = "assistant" if role in ("model", "assistant") else role
+    _SESSION_MESSAGES[session_id].append({"role": mapped, "content": content})

@@ -14,7 +14,7 @@ rsync -a --exclude='node_modules' --exclude='dist' --exclude='build' \
       /opt/aerosync/frontend/ "$EXPORT_DIR/frontend/"
 
 # Generate safe environment examples
-echo -e "DATABASE_URL=\nJWT_SECRET=\nSTRAVA_CLIENT_ID=\nSTRAVA_CLIENT_SECRET=\nGEMINI_API_KEY=" > "$EXPORT_DIR/backend/.env.example"
+echo -e "DATABASE_URL=\nJWT_SECRET=\nSTRAVA_CLIENT_ID=\nSTRAVA_CLIENT_SECRET=\nVULTR_INFERENCE_API_KEY=\nAEROSYNC_LLM_MODEL=deepseek-v4.1-flash-1214" > "$EXPORT_DIR/backend/.env.example"
 echo "VITE_API_URL=http://localhost:8000" > "$EXPORT_DIR/frontend/.env.example"
 
 # Zip into final package

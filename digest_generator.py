@@ -69,14 +69,14 @@ def fetch_recent_summary_stats(days: int = 7) -> Dict[str, Any]:
     }
 
 def generate_weekly_digest(days: int = 7) -> str:
-    """Combines hard database stats with Gemini reasoning to generate a structured athlete digest."""
+    """Combines hard database stats with Vultr LLM reasoning for a structured digest."""
     stats = fetch_recent_summary_stats(days=days)
     profile = get_athlete_profile()
 
     prompt = f"""
 Generate an executive Weekly Athlete Digest for {profile['name']}.
 
-RAW AGGREGATE STATS (Database Totals):
+RAW AGGREGATE STATS (Database Totals — summaries/metrics only):
 - Total Moving Time: {stats['total_moving_time_hours']} hours
 - Total Distance: {stats['total_distance_km']} km
 - Sport Breakdown: {stats['sport_breakdown']}
@@ -86,10 +86,11 @@ ATHLETE TARGET CONTEXT:
 - Primary Sports: {profile['preferred_sports']}
 
 FORMAT YOUR RESPONSE WITH THESE EXACT SECTIONS:
-1. 📊 Executive Summary & Training Load
-2. 🏊‍♂️ Swimming & 🚴 Cycling Breakdown
-3. 💡 Key Coaching Insights & Next Week Recommendations
+1. Executive Summary & Training Load
+2. Swimming & Cycling Breakdown
+3. Key Coaching Insights & Next Week Recommendations
 Keep it concise, punchy, and highly analytical.
+Do not invent GPS, routes, credentials, or raw stream data.
 """
     return run_agent_query(prompt, session_id="weekly_digest_session")
 

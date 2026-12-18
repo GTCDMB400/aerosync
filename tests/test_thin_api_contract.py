@@ -1,6 +1,6 @@
 """Fixture/smoke tests for the thin root API contract (main.py).
 
-No live Gemini or Strava. Agent is stubbed; profile uses a temp SQLite file.
+No live Vultr inference or Strava. Agent is stubbed; profile uses a temp SQLite file.
 """
 
 from __future__ import annotations

@@ -10,8 +10,9 @@ contract unless a later track deliberately retires root `main.py`.
 **Auth model:** single-athlete Bearer JWT. Multi-user / coach / team are out of
 scope.
 
-**Secrets:** never send `GEMINI_API_KEY`, Strava tokens, or DB paths to the
-client. Gemini runs only on the server via the agent.
+**Secrets:** never send `VULTR_INFERENCE_API_KEY`, Strava tokens, or DB paths to
+the client. The LLM runs only on the server via the agent (Vultr Serverless
+Inference, OpenAI-compatible chat completions).
 
 ---
 
@@ -23,7 +24,9 @@ client. Gemini runs only on the server via the agent.
 | `JWT_SECRET` | **Required** when `AEROSYNC_ENV` or `ENV` is `production` / `prod`; non-prod may use gitignored `.jwt_secret_local` |
 | `CORS_ORIGINS` | Comma-separated allow-list (default: Vite localhost origins). Never `*` with credentials |
 | `AEROSYNC_DB_PATH` | SQLite path for athlete profile (default `aerosync.db`) |
-| `GEMINI_API_KEY` | Server-only; used by `agent.py` / tools |
+| `VULTR_INFERENCE_API_KEY` | Server-only; Vultr Serverless Inference bearer key |
+| `AEROSYNC_LLM_MODEL` / `VULTR_INFERENCE_MODEL` | Optional model id (default `deepseek-v4.1-flash-1214`) |
+| `GEMINI_API_KEY` / `GOOGLE_API_KEY` | Legacy optional; **not** used by the agent path |
 
 ---
 
