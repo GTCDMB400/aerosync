@@ -1,33 +1,50 @@
+/**
+ * Thin browser client for root main.py (NOT backend/api/* routers).
+ *
+ * Contract: GET /health, POST /auth/login, GET|POST /athlete/profile,
+ * GET /athlete/digest, POST /query.
+ */
+
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
 export interface AthleteProfile {
-  id?: number;
-  email?: string;
-  firstname?: string;
-  lastname?: string;
-  username?: string;
-  profile?: string;
-  city?: string;
-  state?: string;
-  country?: string;
-  sex?: string;
-  weight?: number;
-  [key: string]: any;
+  name: string;
+  ftp: number;
+  weight_kg: number;
+  height_cm: number;
+  preferred_sports: string;
 }
 
-export interface DigestData {
+export interface SportBreakdown {
   count: number;
   distance_km: number;
   moving_time_hours: number;
   avg_watts?: number | null;
   peak_watts?: number | null;
-  [key: string]: any;
+}
+
+export interface DigestRawStats {
+  timeframe_days: number;
+  total_activities: number;
+  total_distance_km: number;
+  total_moving_time_hours: number;
+  sport_breakdown: Record<string, SportBreakdown>;
 }
 
 export interface DigestResponse {
-  [key: string]: any;
-  data?: DigestData;
-  summary?: string;
+  timeframe_days: number;
+  digest: string;
+  raw_stats: DigestRawStats;
+}
+
+export interface QueryResponse {
+  query: string;
+  response: string;
+}
+
+export interface LoginResponse {
+  access_token: string;
+  token_type: string;
 }
 
 export const getAuthToken = (): string | null =>
@@ -55,7 +72,8 @@ export const fetchWithAuth = async (
 
   if (response.status === 401) {
     localStorage.removeItem('aerosync_token');
-    window.location.href = '/login';
+    localStorage.removeItem('aerosync_user');
+    window.dispatchEvent(new Event('aerosync:unauthorized'));
     throw new Error('Unauthorized');
   }
 
@@ -64,8 +82,40 @@ export const fetchWithAuth = async (
       .json()
       .catch(() => ({ detail: 'Request failed' }));
 
+    const detail =
+      typeof errorData.detail === 'string'
+        ? errorData.detail
+        : 'An unexpected error occurred';
+
+    throw new Error(detail);
+  }
+
+  return response.json();
+};
+
+/** Public — no auth. */
+export const fetchHealth = async (): Promise<{ status: string }> => {
+  const response = await fetch(`${API_BASE_URL}/health`);
+  if (!response.ok) {
+    throw new Error('Health check failed');
+  }
+  return response.json();
+};
+
+/** Exchange single-athlete password for a JWT. */
+export const loginAthlete = async (password: string): Promise<LoginResponse> => {
+  const response = await fetch(`${API_BASE_URL}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
+  });
+
+  if (!response.ok) {
+    const err = await response
+      .json()
+      .catch(() => ({ detail: 'Login failed' }));
     throw new Error(
-      errorData.detail || 'An unexpected error occurred'
+      typeof err.detail === 'string' ? err.detail : 'Login failed'
     );
   }
 
@@ -83,83 +133,32 @@ export const fetchAthleteDigest = async (
 };
 
 export const sendChatMessage = async (
-  message: string,
-  session_id = 'default'
-): Promise<any> => {
+  message: string
+): Promise<QueryResponse> => {
   return fetchWithAuth('/query', {
     method: 'POST',
-    body: JSON.stringify({
-      query: message,
-      session_id,
-    }),
+    body: JSON.stringify({ query: message }),
   });
 };
 
 export const updateAthleteProfile = async (
-  profile: Partial<AthleteProfile>
-): Promise<AthleteProfile> => {
+  profile: AthleteProfile
+): Promise<{ status: string; profile: AthleteProfile }> => {
   return fetchWithAuth('/athlete/profile', {
     method: 'POST',
     body: JSON.stringify(profile),
   });
 };
 
+/** Convenience bag matching thin-contract helpers only. */
 export const api = {
-  login: async (formData: FormData) => {
-    const response = await fetch(`${API_BASE_URL}/api/auth/login`, {
-      method: 'POST',
-      body: formData,
-    });
-
-    if (!response.ok) {
-      const err = await response
-        .json()
-        .catch(() => ({ detail: 'Login failed' }));
-
-      throw new Error(err.detail || 'Invalid email or password');
-    }
-
-    return response.json();
-  },
-
-  register: (email: string, password: string) =>
-    fetchWithAuth('/api/auth/register', {
-      method: 'POST',
-      body: JSON.stringify({ email, password }),
-    }),
-
+  loginAthlete,
+  fetchHealth,
   getProfile: fetchAthleteProfile,
-
-  getAnalyticsSummary: () =>
-    fetchWithAuth('/api/analytics/summary'),
-
-  getActivities: (limit = 50, sport?: string) => {
-    const query = new URLSearchParams({
-      limit: limit.toString(),
-    });
-
-    if (sport) {
-      query.append('sport', sport);
-    }
-
-    return fetchWithAuth(`/api/activities/?${query.toString()}`);
-  },
-
-  getStravaStatus: () =>
-    fetchWithAuth('/api/strava/status'),
-
-  getStravaConnectUrl: () =>
-    fetchWithAuth('/api/strava/connect'),
-
-  syncStrava: () =>
-    fetchWithAuth('/api/strava/sync', {
-      method: 'POST',
-    }),
-
-  queryAI: sendChatMessage,
-
   fetchAthleteProfile,
   fetchAthleteDigest,
   sendChatMessage,
   updateAthleteProfile,
+  /** Alias used by legacy AICoach — returns QueryResponse (`response`, not `answer`). */
+  queryAI: sendChatMessage,
 };

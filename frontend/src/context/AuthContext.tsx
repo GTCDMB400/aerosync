@@ -54,6 +54,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setIsLoading(false);
   }, []);
 
+  useEffect(() => {
+    const onUnauthorized = () => {
+      setToken(null);
+      setUser(null);
+    };
+    window.addEventListener('aerosync:unauthorized', onUnauthorized);
+    return () =>
+      window.removeEventListener('aerosync:unauthorized', onUnauthorized);
+  }, []);
+
   const login = (newToken: string, newUser?: AuthUser) => {
     localStorage.setItem('aerosync_token', newToken);
     setToken(newToken);

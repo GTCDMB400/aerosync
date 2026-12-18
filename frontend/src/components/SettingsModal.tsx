@@ -38,7 +38,7 @@ export default function SettingsModal({ isOpen, onClose, profile, onSaveSuccess 
         name,
         ftp: Number(ftp),
         weight_kg: Number(weight),
-        height_cm: Number(height),
+        height_cm: Number(height || 0),
         preferred_sports: sports,
       });
       await onSaveSuccess();

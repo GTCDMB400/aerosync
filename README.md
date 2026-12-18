@@ -46,18 +46,29 @@ Core modules: `agent.py`, `ai_tools.py`, `ingest.py` (needs `STRAVA_ACCESS_TOKEN
 Live production entrypoint is the **repo-root** `main.py` (not `backend/main.py`):
 
 ```bash
+# set AEROSYNC_ATHLETE_PASSWORD (and JWT_SECRET in production) in .env
 uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
-Routes: `GET /health`, athlete profile/digest, `POST /query` → `agent.run_agent_query`.
+Contract (see [`docs/API.md`](docs/API.md)):
+
+| Method | Path | Auth |
+| --- | --- | --- |
+| `GET` | `/health` | public |
+| `POST` | `/auth/login` | public (password → JWT) |
+| `GET`/`POST` | `/athlete/profile` | Bearer |
+| `GET` | `/athlete/digest` | Bearer |
+| `POST` | `/query` | Bearer → `agent.run_agent_query` |
+
+Frontend Vite proxies those paths to `:8000` when `VITE_API_URL` is empty.
 
 ## Tests
 
 ```bash
-pytest tests/ -q
+pytest tests/test_thin_api_contract.py tests/test_frontend_api_alignment.py -q
 ```
 
-Many tests expect a populated local DB or Gemini; without those, fixture/unit subsets may still pass while agent/integration cases skip or fail. Do not require live Gemini or Strava for a clean import check.
+Contract smoke tests stub the agent and use a temp SQLite profile DB — no Gemini/Strava secrets. Broader `pytest tests/` still needs a local DB/keys for agent/backend suites.
 
 ## Layout
 
