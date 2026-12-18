@@ -1,1 +1,72 @@
-# aerosync
+# AeroSync
+
+Personal training analytics CLI and thin HTTP API. Ask natural-language questions over a local SQLite activity store via a small, parameterized tool set (Gemini) — no arbitrary SQL surface to the model beyond a guarded read-only path.
+
+This repository is a **sanitized** copy of the live `/opt/aerosync` deployment. Secrets, databases, logs, virtualenvs, `node_modules`, build artifacts, and backup trees are **not** included.
+
+## Privacy
+
+- Do not commit `.env`, tokens, or `*.db` files.
+- Prefer fixtures for Strava/ingest tests; never commit refresh or access tokens.
+- Rotate any credential that previously lived in a systemd unit or was hardcoded on the VPS before wider use.
+
+## Setup
+
+```bash
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env   # fill GEMINI_API_KEY (or GOOGLE_API_KEY), optional AEROSYNC_DB_PATH, Strava names as needed
+```
+
+Point `AEROSYNC_DB_PATH` at a local SQLite DB you create yourself (schema notes in `DATABASE.md`). No production athlete data ships in this repo.
+
+Backend-only (Day-style FastAPI under `backend/`):
+
+```bash
+pip install -r backend/requirements.txt
+```
+
+Frontend (optional Vite UI):
+
+```bash
+cd frontend && npm install && npm run dev
+```
+
+## Run — CLI agent
+
+```bash
+python agent.py "What was my total swim volume last 30 days?"
+```
+
+Core modules: `agent.py`, `ai_tools.py`, `ingest.py` (needs `STRAVA_ACCESS_TOKEN` in env), `profile_manager.py`, `database.py`.
+
+## Run — thin HTTP API
+
+Live production entrypoint is the **repo-root** `main.py` (not `backend/main.py`):
+
+```bash
+uvicorn main:app --host 127.0.0.1 --port 8000
+```
+
+Routes: `GET /health`, athlete profile/digest, `POST /query` → `agent.run_agent_query`.
+
+## Tests
+
+```bash
+pytest tests/ -q
+```
+
+Many tests expect a populated local DB or Gemini; without those, fixture/unit subsets may still pass while agent/integration cases skip or fail. Do not require live Gemini or Strava for a clean import check.
+
+## Layout
+
+| Path | Role |
+| --- | --- |
+| `agent.py` / `ai_tools.py` | CLI MVP agent + tools |
+| `main.py` | Thin FastAPI over the agent |
+| `backend/` | Secondary FastAPI surface (auth, Strava routers) |
+| `frontend/` | Vite/React UI source |
+| `tests/` | pytest suite |
+| `docs/` | Architecture / deployment notes |
+| `.env.example` | Env **names** only |
