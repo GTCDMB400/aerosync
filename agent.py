@@ -17,9 +17,12 @@ The SQL tool handed to the model is strictly read-only and athlete-scoped:
 
 Owner resolution (single-athlete MVP)
 -------------------------------------
-``AEROSYNC_OWNER_USER_ID`` when set; otherwise inferred from the database when
-``activities`` contains exactly one distinct ``user_id``. If the owner cannot
-be determined, activity queries are refused rather than run unscoped.
+* If ``activities`` has no ``user_id`` column (documented local schema), the
+  whole table is treated as the single athlete — queries run read-only without
+  an owner view.
+* If ``user_id`` exists: ``AEROSYNC_OWNER_USER_ID`` when set; otherwise inferred
+  when exactly one distinct non-NULL ``user_id`` is present. Ambiguous ownership
+  refuses activity queries rather than running unscoped.
 """
 
 import json
@@ -154,13 +157,34 @@ def validate_read_only_query(query: str) -> str | None:
     return None
 
 
-def resolve_owner_user_id(conn):
-    """Determine which athlete owns the activity rows.
+#: Scope modes for activity queries (single-athlete MVP).
+SCOPE_SINGLE_ATHLETE = "single_athlete_unscoped"
+SCOPE_OWNER = "owner_scoped"
+SCOPE_AMBIGUOUS = "ambiguous"
 
-    Returns the configured owner, or the single distinct owner present in
-    `activities`. Returns None when ownership is ambiguous — callers must
-    refuse to run activity queries in that case.
+
+def activities_has_user_id(conn) -> bool:
+    """True when main.activities declares a user_id column."""
+    try:
+        # Prefer schema-qualified pragma form; fall back for older SQLite.
+        try:
+            rows = conn.execute("PRAGMA main.table_info(activities)").fetchall()
+        except sqlite3.Error:
+            rows = conn.execute("PRAGMA table_info(activities)").fetchall()
+    except sqlite3.Error:
+        return False
+    return any(str(row[1]).lower() == "user_id" for row in rows)
+
+
+def resolve_owner_user_id(conn):
+    """Return owner id when activities can be scoped by user_id; else None.
+
+    Prefer ``AEROSYNC_OWNER_USER_ID``. Otherwise use the sole distinct non-NULL
+    ``user_id``. Returns None when the column is missing or ownership is not
+    uniquely determined — see ``resolve_activity_scope``.
     """
+    if not activities_has_user_id(conn):
+        return None
     configured = os.getenv("AEROSYNC_OWNER_USER_ID")
     if configured is not None and configured.strip():
         try:
@@ -178,18 +202,53 @@ def resolve_owner_user_id(conn):
     return None
 
 
+def resolve_activity_scope(conn) -> tuple[int | None, str]:
+    """Decide how activity rows may be queried.
+
+    Returns ``(owner_id_or_None, mode)`` where mode is one of:
+    ``SCOPE_SINGLE_ATHLETE`` (no user_id / all NULL — whole table is in scope),
+    ``SCOPE_OWNER`` (filter to owner_id), or ``SCOPE_AMBIGUOUS`` (refuse).
+    """
+    if not activities_has_user_id(conn):
+        return None, SCOPE_SINGLE_ATHLETE
+
+    configured = os.getenv("AEROSYNC_OWNER_USER_ID")
+    if configured is not None and configured.strip():
+        try:
+            return int(configured.strip()), SCOPE_OWNER
+        except ValueError:
+            return None, SCOPE_AMBIGUOUS
+
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT user_id FROM main.activities WHERE user_id IS NOT NULL"
+        ).fetchall()
+    except sqlite3.Error:
+        return None, SCOPE_AMBIGUOUS
+
+    if len(rows) == 1:
+        return int(rows[0][0]), SCOPE_OWNER
+    if len(rows) == 0:
+        # Column exists but every row is NULL — single-athlete fixture shape.
+        return None, SCOPE_SINGLE_ATHLETE
+    return None, SCOPE_AMBIGUOUS
+
+
 def open_scoped_connection(db_path):
-    """Open `db_path` read-only and shadow `activities` with an owner-scoped view."""
+    """Open `db_path` read-only; shadow activities with an owner view when scoped.
+
+    Returns ``(conn, owner_id_or_None, scope_mode)``.
+    """
     conn = sqlite3.connect("file:" + db_path + "?mode=ro", uri=True)
-    owner = resolve_owner_user_id(conn)
-    if owner is not None:
+    owner, mode = resolve_activity_scope(conn)
+    if mode == SCOPE_OWNER and owner is not None:
         # `owner` is an int, so it cannot carry SQL injection. SQLite does not
         # permit bound parameters inside a view definition.
         conn.execute(
             "CREATE TEMP VIEW activities AS "
             "SELECT * FROM main.activities WHERE user_id = " + str(int(owner))
         )
-    return conn, owner
+    return conn, owner, mode
 
 
 def execute_sql_query(query: str) -> str:
@@ -207,14 +266,20 @@ def execute_sql_query(query: str) -> str:
         return "Database error: database file not found at " + db_path
 
     try:
-        conn, owner = open_scoped_connection(db_path)
+        conn, owner, mode = open_scoped_connection(db_path)
     except sqlite3.Error as exc:
         return "Database error: " + str(exc)
 
     try:
-        if owner is None and re.search(r"\bactivities\b", query, re.IGNORECASE):
-            return ("Refused: the owning athlete could not be determined, so activity "
-                    "data cannot be queried safely. Set AEROSYNC_OWNER_USER_ID.")
+        if (
+            mode == SCOPE_AMBIGUOUS
+            and re.search(r"\bactivities\b", query, re.IGNORECASE)
+        ):
+            return (
+                "Refused: the owning athlete could not be determined, so activity "
+                "data cannot be queried safely. Set AEROSYNC_OWNER_USER_ID, or use "
+                "a single-athlete database (one user_id, or no user_id column)."
+            )
 
         cursor = conn.cursor()
         cursor.execute(query)

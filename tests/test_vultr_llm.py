@@ -223,3 +223,117 @@ def test_ai_query_execute_query_uses_guarded_path(monkeypatch: pytest.MonkeyPatc
     out = ai_query.execute_query("DELETE FROM activities")
     assert called["sql"] == "DELETE FROM activities"
     assert "Rejected" in out
+
+
+def test_ai_query_schema_documents_optional_user_id():
+    import ai_query
+
+    assert "user_id" in ai_query.DB_SCHEMA
+    assert "OPTIONAL" in ai_query.DB_SCHEMA.upper() or "optional" in ai_query.DB_SCHEMA
+
+
+def test_sql_allows_activities_without_user_id_column(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+):
+    """Classic DATABASE.md schema (no user_id) must still answer SELECT."""
+    import agent as agent_mod
+    import sqlite3
+
+    db = tmp_path / "no_uid.db"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE activities ("
+        "id INTEGER PRIMARY KEY, sport_type TEXT, distance_meters REAL)"
+    )
+    conn.execute(
+        "INSERT INTO activities (id, sport_type, distance_meters) VALUES (1, 'Swim', 2000)"
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("AEROSYNC_DB_PATH", str(db))
+    monkeypatch.delenv("AEROSYNC_OWNER_USER_ID", raising=False)
+
+    out = agent_mod.execute_sql_query(
+        "SELECT COUNT(*) AS n, SUM(distance_meters) AS d FROM activities"
+    )
+    assert out.startswith("Columns:")
+    assert "(1," in out or "1," in out
+    assert "Refused" not in out
+
+
+def test_sql_scopes_when_user_id_present(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+):
+    import agent as agent_mod
+    import sqlite3
+
+    db = tmp_path / "with_uid.db"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE activities ("
+        "id INTEGER PRIMARY KEY, user_id INTEGER, distance_meters REAL)"
+    )
+    conn.executemany(
+        "INSERT INTO activities (id, user_id, distance_meters) VALUES (?, ?, ?)",
+        [(1, 10, 1000.0), (2, 10, 500.0), (3, 99, 9999.0)],
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("AEROSYNC_DB_PATH", str(db))
+    monkeypatch.setenv("AEROSYNC_OWNER_USER_ID", "10")
+
+    out = agent_mod.execute_sql_query("SELECT COUNT(*) FROM activities")
+    assert "Refused" not in out
+    assert "(2," in out or "(2,)" in out
+
+
+def test_sql_refuses_ambiguous_multi_owner(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+):
+    import agent as agent_mod
+    import sqlite3
+
+    db = tmp_path / "multi.db"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE activities ("
+        "id INTEGER PRIMARY KEY, user_id INTEGER, distance_meters REAL)"
+    )
+    conn.executemany(
+        "INSERT INTO activities (id, user_id, distance_meters) VALUES (?, ?, ?)",
+        [(1, 10, 1000.0), (2, 20, 500.0)],
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("AEROSYNC_DB_PATH", str(db))
+    monkeypatch.delenv("AEROSYNC_OWNER_USER_ID", raising=False)
+
+    out = agent_mod.execute_sql_query("SELECT COUNT(*) FROM activities")
+    assert out.startswith("Refused:")
+
+
+def test_ask_aerosync_skips_answer_model_on_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import ai_query
+
+    calls = []
+
+    monkeypatch.setattr(ai_query, "generate_sql", lambda q: "SELECT 1 FROM activities")
+    monkeypatch.setattr(
+        ai_query,
+        "execute_query",
+        lambda sql: "Refused: the owning athlete could not be determined",
+    )
+
+    def boom(prompt: str) -> str:
+        calls.append(prompt)
+        raise AssertionError("answer model must not run on refusals")
+
+    monkeypatch.setattr(ai_query, "_completion_text", boom)
+    out = ai_query.ask_aerosync("how far?")
+    assert out.startswith("Refused:")
+    assert calls == []

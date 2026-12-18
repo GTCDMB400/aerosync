@@ -29,6 +29,7 @@ Stores aggregated, activity-level telemetry and metadata for every synced sessio
 | `max_heartrate` | `REAL` | `NULLABLE` | Peak heart rate in BPM |
 | `calories` | `REAL` | `NULLABLE` | Estimated energy expenditure in kilocalories |
 | `suffer_score` | `REAL` | `NULLABLE` | Strava relative effort score |
+| `user_id` | `INTEGER` | `OPTIONAL` | Athlete owner when multi-row ownership exists. **Omitted** on classic single-athlete DBs. The read-only agent scopes by `AEROSYNC_OWNER_USER_ID` or the sole distinct `user_id` when the column is present; without it, the whole table is treated as the single athlete. |
 
 ---
 
