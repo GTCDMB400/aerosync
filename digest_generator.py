@@ -5,11 +5,21 @@ from typing import Dict, Any
 from profile_manager import get_athlete_profile
 from agent import run_agent_query
 
-DB_PATH = os.getenv("AEROSYNC_DB_PATH", "aerosync.db")
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:
+    pass
+
+
+def resolve_db_path() -> str:
+    return os.getenv("AEROSYNC_DB_PATH", "aerosync.db")
+
 
 def fetch_recent_summary_stats(days: int = 7) -> Dict[str, Any]:
     """Aggregates athletic metrics from aerosync.db over recent activities."""
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(resolve_db_path())
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
 

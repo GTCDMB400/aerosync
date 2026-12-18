@@ -31,14 +31,7 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
-# Import profile manager
-try:
-    from profile_manager import build_athlete_prompt_context, get_athlete_profile
-except ImportError:
-    def build_athlete_prompt_context():
-        return "ATHLETE PROFILE: Default Athlete (Cycling, Swimming)"
-
-# Load .env file if available
+# Load .env before any module that reads AEROSYNC_* at import/call time.
 try:
     from dotenv import load_dotenv
     env_path = Path(__file__).parent / ".env"
@@ -48,6 +41,13 @@ try:
         load_dotenv()
 except ImportError:
     pass
+
+# Import profile manager (after dotenv so AEROSYNC_DB_PATH from .env is visible)
+try:
+    from profile_manager import build_athlete_prompt_context, get_athlete_profile
+except ImportError:
+    def build_athlete_prompt_context():
+        return "ATHLETE PROFILE: Default Athlete (Cycling, Swimming)"
 
 _CLIENT = None
 _SESSION_CHATS = {}

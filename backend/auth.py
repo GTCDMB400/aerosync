@@ -1,6 +1,7 @@
 import os
 import secrets
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Optional
 from jose import JWTError, jwt
 from passlib.context import CryptContext
@@ -11,9 +12,31 @@ from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.models import User
 
-# Prefer JWT_SECRET from the environment. A random per-process default avoids a
-# publicly known fallback while still allowing local/dev without a committed secret.
-SECRET_KEY = os.getenv("JWT_SECRET") or secrets.token_hex(32)
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:
+    pass
+
+
+def _resolve_secret_key() -> str:
+    """Prefer JWT_SECRET from env/.env; else a stable local-only secret file."""
+    configured = os.getenv("JWT_SECRET")
+    if configured:
+        return configured
+    secret_path = Path(__file__).resolve().parent.parent / ".jwt_secret_local"
+    if secret_path.exists():
+        existing = secret_path.read_text(encoding="utf-8").strip()
+        if existing:
+            return existing
+    generated = secrets.token_hex(32)
+    secret_path.write_text(generated + "\n", encoding="utf-8")
+    return generated
+
+
+# No public committed default. Local file is gitignored (*secret*).
+SECRET_KEY = _resolve_secret_key()
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7
 

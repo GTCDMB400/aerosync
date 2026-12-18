@@ -2,10 +2,20 @@ import sqlite3
 import os
 from typing import Dict, Any, Optional
 
-DB_PATH = os.getenv("AEROSYNC_DB_PATH", "aerosync.db")
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:
+    pass
+
+
+def resolve_db_path() -> str:
+    return os.getenv("AEROSYNC_DB_PATH", "aerosync.db")
+
 
 def get_db_connection():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(resolve_db_path())
     conn.row_factory = sqlite3.Row
     return conn
 

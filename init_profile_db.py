@@ -1,10 +1,20 @@
 import sqlite3
 import os
 
-DB_PATH = os.getenv("AEROSYNC_DB_PATH", "aerosync.db")
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:
+    pass
+
+
+def resolve_db_path() -> str:
+    return os.getenv("AEROSYNC_DB_PATH", "aerosync.db")
+
 
 def init_athlete_profile_table():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(resolve_db_path())
     cursor = conn.cursor()
 
     cursor.execute("""
