@@ -13,9 +13,10 @@ The SQL tool handed to the model is strictly read-only and athlete-scoped:
     tool cannot mutate the athlete file
   * when owner scoping applies, activity rows are copied into an ephemeral
     in-memory database that contains **only** that athlete's ``activities``
-    rows; the source DB is then detached. Schema-qualified names
-    (``main.activities``, brackets, comments) cannot reach other athletes'
-    rows because those rows are not present on the connection at all
+    (plus lightweight ``activity_metrics`` when present); the source DB is
+    then detached. Raw ``activity_streams`` are never copied. Schema-qualified
+    names cannot reach other athletes' rows because those rows are not present
+  * SQL naming ``activity_streams`` is refused by default (privacy / size)
   * result sets are capped at ``AEROSYNC_MAX_RESULT_ROWS`` rows (default 200)
 
 Owner resolution (single-athlete MVP)
@@ -158,6 +159,14 @@ def validate_read_only_query(query: str) -> str | None:
         if re.search(r"\b" + re.escape(table) + r"\b", lowered):
             return ("Rejected: access to '" + table + "' is not permitted by the "
                     "AeroSync read-only query boundary.")
+
+    for table in RAW_STREAM_TABLES:
+        if re.search(r"\b" + re.escape(table) + r"\b", lowered):
+            return (
+                "Rejected: raw '" + table + "' samples are not available to the "
+                "SQL tool by default (privacy and size). Ask using activity-level "
+                "summaries or metrics instead."
+            )
     return None
 
 
@@ -238,10 +247,16 @@ def resolve_activity_scope(conn) -> tuple[int | None, str]:
     return None, SCOPE_AMBIGUOUS
 
 
-#: Child tables keyed by ``activity_id`` that are cloned with the owner when present.
+#: Lightweight child tables keyed by ``activity_id`` cloned with the owner when present.
+#: Raw ``activity_streams`` are intentionally omitted (privacy + cost): second-by-second
+#: samples are not copied into the owner clone and SQL that names them is refused.
 OWNER_RELATED_TABLES = (
-    "activity_streams",
     "activity_metrics",
+)
+
+#: Tables holding raw second-by-second / GPS-adjacent samples — blocked by default.
+RAW_STREAM_TABLES = (
+    "activity_streams",
 )
 
 
@@ -274,9 +289,10 @@ def _owner_scoped_memory_connection(db_path: str, owner: int):
     """Build an in-memory DB containing only ``owner``'s activity data.
 
     Opens a URI-enabled in-memory connection, ATTACHes the on-disk DB read-only,
-    copies filtered ``activities`` plus related tables keyed by those activity
-    ids, then DETACHes the source. Other athletes' rows never exist on the
-    query connection (schema-qualified / bracket / comment accessors included).
+    copies filtered ``activities`` plus lightweight related tables (e.g.
+    ``activity_metrics``) keyed by those activity ids, then DETACHes the source.
+    Raw ``activity_streams`` are never copied. Other athletes' rows never exist
+    on the query connection.
     """
     # uri=True is required so ATTACH of a file:…?mode=ro URI is parsed as a URI
     # on default Python/SQLite builds (plain ":memory:" ignores URI filenames).

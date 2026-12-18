@@ -425,7 +425,7 @@ def test_owner_clone_attach_uses_uri_mode(
         conn.close()
 
 
-def test_owner_clone_includes_related_tables(
+def test_owner_clone_includes_metrics_not_streams(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ):
     import agent as agent_mod
@@ -434,12 +434,27 @@ def test_owner_clone_includes_related_tables(
     monkeypatch.setenv("AEROSYNC_DB_PATH", str(db))
     monkeypatch.setenv("AEROSYNC_OWNER_USER_ID", "10")
 
+    # Raw streams must not be eagerly cloned or queryable by default.
     streams = agent_mod.execute_sql_query(
         "SELECT COUNT(*), SUM(watts) FROM activity_streams"
     )
-    assert streams.startswith("Columns:")
-    assert "900" not in streams  # other athlete's stream watt sample
-    assert "(2," in streams or "(2, 410" in streams
+    assert streams.startswith("Rejected:")
+    assert "privacy" in streams.lower() or "not available" in streams.lower()
+
+    conn, _, mode = agent_mod.open_scoped_connection(str(db))
+    try:
+        assert mode == agent_mod.SCOPE_OWNER
+        names = {
+            r[0]
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        assert "activities" in names
+        assert "activity_metrics" in names
+        assert "activity_streams" not in names
+    finally:
+        conn.close()
 
     metrics = agent_mod.execute_sql_query(
         "SELECT training_stress_score FROM activity_metrics"
@@ -447,3 +462,13 @@ def test_owner_clone_includes_related_tables(
     assert metrics.startswith("Columns:")
     assert "999" not in metrics
     assert "50" in metrics
+
+
+def test_validate_blocks_activity_streams():
+    import agent as agent_mod
+
+    err = agent_mod.validate_read_only_query(
+        "SELECT watts FROM activity_streams WHERE activity_id = 1"
+    )
+    assert err is not None
+    assert "activity_streams" in err
