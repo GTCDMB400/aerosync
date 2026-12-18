@@ -337,3 +337,52 @@ def test_ask_aerosync_skips_answer_model_on_refusal(
     out = ai_query.ask_aerosync("how far?")
     assert out.startswith("Refused:")
     assert calls == []
+
+
+def test_validate_rejects_schema_qualified_activities():
+    import agent as agent_mod
+
+    cases = [
+        "SELECT * FROM main.activities",
+        "SELECT id FROM MAIN.ACTIVITIES",
+        'SELECT * FROM "main"."activities"',
+        "SELECT * FROM `main`.`activities`",
+        "SELECT * FROM main . activities",
+        "WITH x AS (SELECT * FROM main.activities) SELECT * FROM x",
+    ]
+    for sql in cases:
+        err = agent_mod.validate_read_only_query(sql)
+        assert err is not None, sql
+        assert "main.activities" in err.lower() or "schema-qualified" in err.lower()
+
+
+def test_main_activities_cannot_bypass_owner_view(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+):
+    """Schema-qualified base table must not leak other athletes' rows."""
+    import agent as agent_mod
+    import sqlite3
+
+    db = tmp_path / "bypass.db"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE activities ("
+        "id INTEGER PRIMARY KEY, user_id INTEGER, distance_meters REAL)"
+    )
+    conn.executemany(
+        "INSERT INTO activities (id, user_id, distance_meters) VALUES (?, ?, ?)",
+        [(1, 10, 100.0), (2, 99, 9999.0)],
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("AEROSYNC_DB_PATH", str(db))
+    monkeypatch.setenv("AEROSYNC_OWNER_USER_ID", "10")
+
+    bypass = agent_mod.execute_sql_query("SELECT COUNT(*) FROM main.activities")
+    assert bypass.startswith("Rejected:")
+    assert "9999" not in bypass
+
+    ok = agent_mod.execute_sql_query("SELECT COUNT(*) FROM activities")
+    assert ok.startswith("Columns:")
+    assert "(1," in ok or "(1,)" in ok

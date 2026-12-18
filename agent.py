@@ -13,6 +13,9 @@ The SQL tool handed to the model is strictly read-only and athlete-scoped:
     bypass of the checks above cannot mutate the database file
   * ``activities`` is shadowed by a temporary view filtered to the owning
     athlete, so model-authored SQL cannot aggregate across users
+  * schema-qualified references such as ``main.activities`` (including quoted
+    and ``WITH`` forms) are rejected so the unfiltered base table cannot be
+    reached when an owner view is active
   * result sets are capped at ``AEROSYNC_MAX_RESULT_ROWS`` rows (default 200)
 
 Owner resolution (single-athlete MVP)
@@ -125,6 +128,19 @@ def resolve_db_path() -> str:
     return os.path.join(os.path.dirname(__file__), "aerosync.db")
 
 
+#: Matches schema-qualified activities table refs that bypass the TEMP VIEW
+#: (e.g. main.activities, "main"."activities", main . activities).
+_SCHEMA_QUALIFIED_ACTIVITIES = re.compile(
+    r"""(?ix)
+    (?:
+        (?:["`]?main["`]?)
+        \s*\.\s*
+        (?:["`]?activities["`]?)
+    )
+    """
+)
+
+
 def validate_read_only_query(query: str) -> str | None:
     """Return an error message if `query` is not a single read-only SELECT.
 
@@ -154,6 +170,14 @@ def validate_read_only_query(query: str) -> str | None:
         if re.search(r"\b" + re.escape(table) + r"\b", lowered):
             return ("Rejected: access to '" + table + "' is not permitted by the "
                     "AeroSync read-only query boundary.")
+
+    # Owner TEMP VIEW only shadows the unqualified name `activities`. Block
+    # schema-qualified paths to the permanent base table (Security Reviewer).
+    if _SCHEMA_QUALIFIED_ACTIVITIES.search(stripped):
+        return (
+            "Rejected: schema-qualified 'main.activities' is not permitted — "
+            "use the unqualified 'activities' name (owner-scoped when applicable)."
+        )
     return None
 
 
