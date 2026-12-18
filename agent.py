@@ -61,8 +61,17 @@ except ImportError:
 #: Per-session OpenAI-style message lists (system + turns).
 _SESSION_MESSAGES: dict[str, list[dict[str, Any]]] = {}
 
-#: Cap tool round-trips so a misbehaving model cannot loop forever.
+#: Cap outer chat↔tool rounds so a misbehaving model cannot loop forever.
 MAX_TOOL_ROUNDS = 8
+#: Cap real execute_sql_query dispatches from a single assistant message.
+MAX_TOOL_CALLS_PER_MESSAGE = 3
+#: Cap total real tool dispatches across one run_agent_query turn.
+MAX_TOOL_CALLS_PER_TURN = 8
+
+_TOOL_BUDGET_REFUSAL = (
+    "Rejected: tool-call budget exceeded for this turn "
+    "(per-message or cumulative cap). Narrow the question."
+)
 
 #: OpenAI-compatible tool schema for the guarded SQL reader.
 EXECUTE_SQL_TOOL: dict[str, Any] = {
@@ -493,6 +502,7 @@ def run_agent_query(query: str, session_id: str = "default_session", **kwargs) -
     messages.append({"role": "user", "content": query})
 
     try:
+        tool_dispatches = 0
         for _ in range(MAX_TOOL_ROUNDS):
             response = chat_completion(
                 messages,
@@ -502,19 +512,26 @@ def run_agent_query(query: str, session_id: str = "default_session", **kwargs) -
             )
             choice = response.choices[0]
             message = choice.message
+            tool_calls = list(getattr(message, "tool_calls", None) or [])
             messages.append(_assistant_message_dict(message))
 
-            tool_calls = getattr(message, "tool_calls", None) or []
             if not tool_calls:
                 text = _message_content_text(message)
                 _SESSION_MESSAGES[session_id] = messages
                 return text if text else "Query executed successfully."
 
-            for tc in tool_calls:
-                result = _dispatch_tool_call(
-                    tc.function.name,
-                    tc.function.arguments or "{}",
-                )
+            for index, tc in enumerate(tool_calls):
+                if (
+                    index >= MAX_TOOL_CALLS_PER_MESSAGE
+                    or tool_dispatches >= MAX_TOOL_CALLS_PER_TURN
+                ):
+                    result = _TOOL_BUDGET_REFUSAL
+                else:
+                    tool_dispatches += 1
+                    result = _dispatch_tool_call(
+                        tc.function.name,
+                        tc.function.arguments or "{}",
+                    )
                 messages.append(
                     {
                         "role": "tool",

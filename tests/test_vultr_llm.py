@@ -210,6 +210,57 @@ def test_tool_cap_does_not_poison_session(monkeypatch: pytest.MonkeyPatch):
     assert agent_mod._SESSION_MESSAGES[session] == before
 
 
+def test_per_message_tool_call_budget_refuses_excess(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Extra tool_calls in one assistant message get a clear tool refusal."""
+    import agent as agent_mod
+
+    session = "budget_msg"
+    agent_mod._SESSION_MESSAGES[session] = [{"role": "system", "content": "sys"}]
+    before = list(agent_mod._SESSION_MESSAGES[session])
+
+    many = [
+        SimpleNamespace(
+            id=f"c{i}",
+            function=SimpleNamespace(
+                name="execute_sql_query",
+                arguments=json.dumps({"query": f"SELECT {i}"}),
+            ),
+        )
+        for i in range(5)
+    ]
+    dispatched = []
+
+    responses = [
+        _fake_response(_fake_message(content="", tool_calls=many)),
+        _fake_response(_fake_message(content="Done with budget.")),
+    ]
+
+    def fake_chat(*_a, **_k):
+        return responses.pop(0)
+
+    monkeypatch.setattr(agent_mod, "MAX_TOOL_CALLS_PER_MESSAGE", 3)
+    monkeypatch.setattr(agent_mod, "MAX_TOOL_CALLS_PER_TURN", 8)
+    monkeypatch.setattr(agent_mod, "chat_completion", fake_chat)
+
+    def tracking_sql(q: str) -> str:
+        dispatched.append(q)
+        return "Columns: ['x']\nRows: [(1,)]"
+
+    monkeypatch.setattr(agent_mod, "execute_sql_query", tracking_sql)
+
+    out = agent_mod.run_agent_query("many tools?", session_id=session)
+    assert out == "Done with budget."
+    assert len(dispatched) == 3
+    # Session committed only after final answer; ensure budget refusals were used.
+    history = agent_mod._SESSION_MESSAGES[session]
+    tool_msgs = [m for m in history if m.get("role") == "tool"]
+    assert len(tool_msgs) == 5
+    assert sum(1 for m in tool_msgs if "budget exceeded" in m["content"]) == 2
+    assert before[0] in history
+
+
 def test_ai_query_execute_query_uses_guarded_path(monkeypatch: pytest.MonkeyPatch):
     import ai_query
 
