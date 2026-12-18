@@ -1,6 +1,6 @@
 # AeroSync
 
-Personal training analytics CLI and thin HTTP API. Ask natural-language questions over a local SQLite activity store via a small, parameterized tool set (Gemini) — no arbitrary SQL surface to the model beyond a guarded read-only path.
+Personal training analytics CLI and thin HTTP API. Ask natural-language questions over a local SQLite activity store via a small, parameterized tool set (Vultr Serverless Inference / DeepSeek) — no arbitrary SQL surface to the model beyond a guarded read-only path.
 
 This repository is a **sanitized** copy of the live `/opt/aerosync` deployment. Secrets, databases, logs, virtualenvs, `node_modules`, build artifacts, and backup trees are **not** included.
 
@@ -16,10 +16,10 @@ This repository is a **sanitized** copy of the live `/opt/aerosync` deployment. 
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env   # fill GEMINI_API_KEY (or GOOGLE_API_KEY), optional AEROSYNC_DB_PATH, Strava names as needed
+cp .env.example .env   # fill VULTR_INFERENCE_API_KEY; optional AEROSYNC_LLM_MODEL / VULTR_INFERENCE_MODEL, AEROSYNC_DB_PATH, Strava names
 ```
 
-Point `AEROSYNC_DB_PATH` at a local SQLite DB you create yourself (schema notes in `DATABASE.md`). No production athlete data ships in this repo.
+Default model id: `deepseek-v4.1-flash-1214` (closest catalog match to the requested “DeepSeek 1217”, which was not listed on 2026-12-18). Point `AEROSYNC_DB_PATH` at a local SQLite DB you create yourself (schema notes in `DATABASE.md`). No production athlete data ships in this repo.
 
 Backend-only (Day-style FastAPI under `backend/`):
 
@@ -68,7 +68,7 @@ Frontend Vite proxies those paths to `:8000` when `VITE_API_URL` is empty.
 pytest tests/test_thin_api_contract.py tests/test_frontend_api_alignment.py -q
 ```
 
-Contract smoke tests stub the agent and use a temp SQLite profile DB — no Gemini/Strava secrets. Broader `pytest tests/` still needs a local DB/keys for agent/backend suites.
+Contract smoke tests stub the agent and use a temp SQLite profile DB — no Vultr/Strava secrets. LLM unit tests mock chat completions (no live `VULTR_INFERENCE_API_KEY`). Broader `pytest tests/` still needs a local DB for some agent/backend suites.
 
 ## Layout
 

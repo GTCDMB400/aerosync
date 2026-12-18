@@ -9,27 +9,36 @@ The SQL tool handed to the model is strictly read-only and athlete-scoped:
   * the statement must begin with SELECT or WITH
   * destructive / DDL / transaction keywords are rejected before execution
   * credential tables and other users' profile tables are rejected
-  * the connection is opened in SQLite read-only mode (``mode=ro``), so even a
-    bypass of the checks above cannot mutate the database file
-  * ``activities`` is shadowed by a temporary view filtered to the owning
-    athlete, so model-authored SQL cannot aggregate across users
+  * the on-disk database is opened read-only (``mode=ro`` / URI attach), so the
+    tool cannot mutate the athlete file
+  * when owner scoping applies, activity rows are copied into an ephemeral
+    in-memory database that contains **only** that athlete's ``activities``
+    (plus lightweight ``activity_metrics`` when present); the source DB is
+    then detached. Raw ``activity_streams`` are never copied. Schema-qualified
+    names cannot reach other athletes' rows because those rows are not present
+  * SQL naming ``activity_streams`` is refused by default (privacy / size)
   * result sets are capped at ``AEROSYNC_MAX_RESULT_ROWS`` rows (default 200)
 
 Owner resolution (single-athlete MVP)
 -------------------------------------
-``AEROSYNC_OWNER_USER_ID`` when set; otherwise inferred from the database when
-``activities`` contains exactly one distinct ``user_id``. If the owner cannot
-be determined, activity queries are refused rather than run unscoped.
+* If ``activities`` has no ``user_id`` column (documented local schema), the
+  whole table is treated as the single athlete — queries run read-only on the
+  file (no cross-athlete rows to leak).
+* If ``user_id`` exists: ``AEROSYNC_OWNER_USER_ID`` when set; otherwise inferred
+  when exactly one distinct non-NULL ``user_id`` is present. Ambiguous ownership
+  refuses **all** SQL-tool queries (not only those naming ``activities``) rather
+  than running unscoped against related tables.
 """
 
+import json
 import os
 import re
-import sys
 import sqlite3
-import warnings
 from pathlib import Path
-from google import genai
-from google.genai import types
+from typing import Any
+from urllib.parse import quote
+
+from llm_client import chat_completion, get_llm_model
 
 # Load .env before any module that reads AEROSYNC_* at import/call time.
 try:
@@ -49,8 +58,45 @@ except ImportError:
     def build_athlete_prompt_context():
         return "ATHLETE PROFILE: Default Athlete (Cycling, Swimming)"
 
-_CLIENT = None
-_SESSION_CHATS = {}
+#: Per-session OpenAI-style message lists (system + turns).
+_SESSION_MESSAGES: dict[str, list[dict[str, Any]]] = {}
+
+#: Cap outer chat↔tool rounds so a misbehaving model cannot loop forever.
+MAX_TOOL_ROUNDS = 8
+#: Cap real execute_sql_query dispatches from a single assistant message.
+MAX_TOOL_CALLS_PER_MESSAGE = 3
+#: Cap total real tool dispatches across one run_agent_query turn.
+MAX_TOOL_CALLS_PER_TURN = 8
+
+_TOOL_BUDGET_REFUSAL = (
+    "Rejected: tool-call budget exceeded for this turn "
+    "(per-message or cumulative cap). Narrow the question."
+)
+
+#: OpenAI-compatible tool schema for the guarded SQL reader.
+EXECUTE_SQL_TOOL: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "execute_sql_query",
+        "description": (
+            "Run a single read-only SELECT against this athlete's activity data. "
+            "Use for precise biometric or volume numbers. Rejected if not a single "
+            "SELECT/WITH, or if it touches credential/profile tables."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "A single SQLite SELECT (or WITH … SELECT) statement.",
+                }
+            },
+            "required": ["query"],
+        },
+    },
+}
+
+AGENT_TOOLS = [EXECUTE_SQL_TOOL]
 
 # ---------------------------------------------------------------------------
 # Phase 0 security boundary
@@ -123,16 +169,45 @@ def validate_read_only_query(query: str) -> str | None:
         if re.search(r"\b" + re.escape(table) + r"\b", lowered):
             return ("Rejected: access to '" + table + "' is not permitted by the "
                     "AeroSync read-only query boundary.")
+
+    for table in RAW_STREAM_TABLES:
+        if re.search(r"\b" + re.escape(table) + r"\b", lowered):
+            return (
+                "Rejected: raw '" + table + "' samples are not available to the "
+                "SQL tool by default (privacy and size). Ask using activity-level "
+                "summaries or metrics instead."
+            )
     return None
 
 
-def resolve_owner_user_id(conn):
-    """Determine which athlete owns the activity rows.
+#: Scope modes for activity queries (single-athlete MVP).
+SCOPE_SINGLE_ATHLETE = "single_athlete_unscoped"
+SCOPE_OWNER = "owner_scoped"
+SCOPE_AMBIGUOUS = "ambiguous"
 
-    Returns the configured owner, or the single distinct owner present in
-    `activities`. Returns None when ownership is ambiguous — callers must
-    refuse to run activity queries in that case.
+
+def activities_has_user_id(conn) -> bool:
+    """True when main.activities declares a user_id column."""
+    try:
+        # Prefer schema-qualified pragma form; fall back for older SQLite.
+        try:
+            rows = conn.execute("PRAGMA main.table_info(activities)").fetchall()
+        except sqlite3.Error:
+            rows = conn.execute("PRAGMA table_info(activities)").fetchall()
+    except sqlite3.Error:
+        return False
+    return any(str(row[1]).lower() == "user_id" for row in rows)
+
+
+def resolve_owner_user_id(conn):
+    """Return owner id when activities can be scoped by user_id; else None.
+
+    Prefer ``AEROSYNC_OWNER_USER_ID``. Otherwise use the sole distinct non-NULL
+    ``user_id``. Returns None when the column is missing or ownership is not
+    uniquely determined — see ``resolve_activity_scope``.
     """
+    if not activities_has_user_id(conn):
+        return None
     configured = os.getenv("AEROSYNC_OWNER_USER_ID")
     if configured is not None and configured.strip():
         try:
@@ -150,18 +225,133 @@ def resolve_owner_user_id(conn):
     return None
 
 
-def open_scoped_connection(db_path):
-    """Open `db_path` read-only and shadow `activities` with an owner-scoped view."""
-    conn = sqlite3.connect("file:" + db_path + "?mode=ro", uri=True)
-    owner = resolve_owner_user_id(conn)
-    if owner is not None:
-        # `owner` is an int, so it cannot carry SQL injection. SQLite does not
-        # permit bound parameters inside a view definition.
-        conn.execute(
-            "CREATE TEMP VIEW activities AS "
-            "SELECT * FROM main.activities WHERE user_id = " + str(int(owner))
+def resolve_activity_scope(conn) -> tuple[int | None, str]:
+    """Decide how activity rows may be queried.
+
+    Returns ``(owner_id_or_None, mode)`` where mode is one of:
+    ``SCOPE_SINGLE_ATHLETE`` (no user_id / all NULL — whole table is in scope),
+    ``SCOPE_OWNER`` (filter to owner_id), or ``SCOPE_AMBIGUOUS`` (refuse).
+    """
+    if not activities_has_user_id(conn):
+        return None, SCOPE_SINGLE_ATHLETE
+
+    configured = os.getenv("AEROSYNC_OWNER_USER_ID")
+    if configured is not None and configured.strip():
+        try:
+            return int(configured.strip()), SCOPE_OWNER
+        except ValueError:
+            return None, SCOPE_AMBIGUOUS
+
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT user_id FROM main.activities WHERE user_id IS NOT NULL"
+        ).fetchall()
+    except sqlite3.Error:
+        return None, SCOPE_AMBIGUOUS
+
+    if len(rows) == 1:
+        return int(rows[0][0]), SCOPE_OWNER
+    if len(rows) == 0:
+        # Column exists but every row is NULL — single-athlete fixture shape.
+        return None, SCOPE_SINGLE_ATHLETE
+    return None, SCOPE_AMBIGUOUS
+
+
+#: Lightweight child tables keyed by ``activity_id`` cloned with the owner when present.
+#: Raw ``activity_streams`` are intentionally omitted (privacy + cost): second-by-second
+#: samples are not copied into the owner clone and SQL that names them is refused.
+OWNER_RELATED_TABLES = (
+    "activity_metrics",
+)
+
+#: Tables holding raw second-by-second / GPS-adjacent samples — blocked by default.
+RAW_STREAM_TABLES = (
+    "activity_streams",
+)
+
+
+def _readonly_file_uri(db_path: str) -> str:
+    """Build a ``file:`` URI with ``mode=ro`` for ATTACH / connect (uri=True)."""
+    abs_path = str(Path(db_path).resolve())
+    return "file:" + quote(abs_path, safe="/") + "?mode=ro"
+
+
+def _probe_activity_scope(db_path: str) -> tuple[int | None, str]:
+    """Read ownership metadata from a short-lived read-only connection."""
+    probe = sqlite3.connect(_readonly_file_uri(db_path), uri=True)
+    try:
+        return resolve_activity_scope(probe)
+    finally:
+        probe.close()
+
+
+def _attached_table_exists(conn, schema: str, table: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM "
+        + schema
+        + ".sqlite_master WHERE type IN ('table', 'view') AND name = ? LIMIT 1",
+        (table,),
+    ).fetchone()
+    return row is not None
+
+
+def _owner_scoped_memory_connection(db_path: str, owner: int):
+    """Build an in-memory DB containing only ``owner``'s activity data.
+
+    Opens a URI-enabled in-memory connection, ATTACHes the on-disk DB read-only,
+    copies filtered ``activities`` plus lightweight related tables (e.g.
+    ``activity_metrics``) keyed by those activity ids, then DETACHes the source.
+    Raw ``activity_streams`` are never copied. Other athletes' rows never exist
+    on the query connection.
+    """
+    # uri=True is required so ATTACH of a file:…?mode=ro URI is parsed as a URI
+    # on default Python/SQLite builds (plain ":memory:" ignores URI filenames).
+    mem = sqlite3.connect("file:aerosync_owner_scope?mode=memory", uri=True)
+    owner_id = int(owner)
+    src = "_aerosync_src"
+    mem.execute("ATTACH DATABASE ? AS " + src, (_readonly_file_uri(db_path),))
+    try:
+        mem.execute(
+            "CREATE TABLE activities AS "
+            "SELECT * FROM "
+            + src
+            + ".activities WHERE user_id = "
+            + str(owner_id)
         )
-    return conn, owner
+        for table in OWNER_RELATED_TABLES:
+            if not _attached_table_exists(mem, src, table):
+                continue
+            # Restrict to activity ids already in the owner-only activities table.
+            mem.execute(
+                "CREATE TABLE "
+                + table
+                + " AS SELECT t.* FROM "
+                + src
+                + "."
+                + table
+                + " AS t "
+                "INNER JOIN activities AS a ON a.id = t.activity_id"
+            )
+    finally:
+        mem.execute("DETACH DATABASE " + src)
+    mem.execute("PRAGMA query_only = ON")
+    return mem
+
+
+def open_scoped_connection(db_path):
+    """Open a connection safe for model-authored SELECTs.
+
+    * ``SCOPE_OWNER`` — in-memory filtered clone (base file detached).
+    * otherwise — read-only URI open of ``db_path``.
+
+    Returns ``(conn, owner_id_or_None, scope_mode)``.
+    """
+    owner, mode = _probe_activity_scope(db_path)
+    if mode == SCOPE_OWNER and owner is not None:
+        return _owner_scoped_memory_connection(db_path, owner), owner, mode
+
+    conn = sqlite3.connect(_readonly_file_uri(db_path), uri=True)
+    return conn, owner, mode
 
 
 def execute_sql_query(query: str) -> str:
@@ -179,14 +369,19 @@ def execute_sql_query(query: str) -> str:
         return "Database error: database file not found at " + db_path
 
     try:
-        conn, owner = open_scoped_connection(db_path)
+        conn, owner, mode = open_scoped_connection(db_path)
     except sqlite3.Error as exc:
         return "Database error: " + str(exc)
 
     try:
-        if owner is None and re.search(r"\bactivities\b", query, re.IGNORECASE):
-            return ("Refused: the owning athlete could not be determined, so activity "
-                    "data cannot be queried safely. Set AEROSYNC_OWNER_USER_ID.")
+        if mode == SCOPE_AMBIGUOUS:
+            # Refuse every statement — related tables (e.g. activity_metrics) must
+            # not run unscoped on the full on-disk DB when ownership is unclear.
+            return (
+                "Refused: the owning athlete could not be determined, so the SQL "
+                "tool cannot run safely. Set AEROSYNC_OWNER_USER_ID, or use a "
+                "single-athlete database (one user_id, or no user_id column)."
+            )
 
         cursor = conn.cursor()
         cursor.execute(query)
@@ -203,6 +398,14 @@ def execute_sql_query(query: str) -> str:
         conn.close()
 
 
+#: Controlled tool registry — only these names are callable by the model.
+AGENT_TOOL_MAP = {
+    "execute_sql_query": lambda **kwargs: execute_sql_query(
+        str(kwargs.get("query", "") or "")
+    ),
+}
+
+
 BASE_SYSTEM_INSTRUCTION = """
 You are AeroSync AI, an expert endurance coaching and athletic intelligence agent.
 When answering athletic queries (power, heart rate, volume, distance, pace):
@@ -212,6 +415,12 @@ When answering athletic queries (power, heart rate, volume, distance, pace):
 4. If the user asks for metrics or information not available in the database or unsupported by the platform (e.g., direct VO2max lab measurements, bike frame colors), clearly state that the data is not available or unsupported.
 5. Be concise, precise, and supportive.
 6. The SQL tool is read-only and scoped to this athlete. It accepts a single SELECT statement only. Write operations, DDL, multiple statements, credential tables, and other users' records are rejected. If a query is rejected, rewrite it as a single SELECT over the activities table rather than retrying the same statement.
+
+Privacy (mandatory):
+- Reason only over query-relevant summaries and aggregate metrics.
+- Never request or echo credentials, API keys, tokens, passwords, or auth material.
+- Do not include direct provider/athlete identifiers, GPS/route polylines, or raw stream samples in tool args or answers unless the athlete explicitly authorized that feature.
+- Prefer sport totals, averages, and peaks over raw row dumps.
 """
 
 
@@ -220,62 +429,130 @@ def get_full_system_instruction() -> str:
     return f"{BASE_SYSTEM_INSTRUCTION}\n\n{athlete_context}"
 
 
-def _get_client():
-    global _CLIENT
-    if _CLIENT is None:
-        api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-        _CLIENT = genai.Client(api_key=api_key)
-    return _CLIENT
+def _message_content_text(message) -> str:
+    content = getattr(message, "content", None)
+    if isinstance(content, str) and content.strip():
+        return content
+    return ""
 
 
-def _extract_text_safely(response) -> str:
-    """Extracts text directly from candidates to avoid SDK warnings on function calls."""
-    text_parts = []
-    if hasattr(response, "candidates") and response.candidates:
-        for cand in response.candidates:
-            if hasattr(cand, "content") and cand.content and hasattr(cand.content, "parts"):
-                for part in cand.content.parts:
-                    if hasattr(part, "text") and part.text:
-                        text_parts.append(part.text)
-
-    if text_parts:
-        return "".join(text_parts)
-
+def _dispatch_tool_call(name: str, arguments_json: str) -> str:
+    """Run a named tool from AGENT_TOOL_MAP; unknown names are refused."""
+    fn = AGENT_TOOL_MAP.get(name)
+    if fn is None:
+        return f"Rejected: unknown tool '{name}'. Only execute_sql_query is available."
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            if hasattr(response, "text") and response.text:
-                return response.text
-    except Exception:
-        pass
+        args = json.loads(arguments_json) if arguments_json else {}
+        if not isinstance(args, dict):
+            return "Rejected: tool arguments must be a JSON object."
+        return str(fn(**args))
+    except json.JSONDecodeError:
+        return "Rejected: tool arguments were not valid JSON."
+    except TypeError as exc:
+        return f"Rejected: invalid tool arguments ({exc})."
+    except Exception as exc:
+        return f"Tool error: {exc}"
 
-    return "Query executed successfully."
+
+def _assistant_message_dict(message) -> dict[str, Any]:
+    """Serialize an OpenAI assistant message (including tool_calls) for history."""
+    entry: dict[str, Any] = {
+        "role": "assistant",
+        "content": message.content if message.content is not None else "",
+    }
+    tool_calls = getattr(message, "tool_calls", None) or []
+    if tool_calls:
+        serialized = []
+        for tc in tool_calls:
+            serialized.append(
+                {
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {
+                        "name": tc.function.name,
+                        "arguments": tc.function.arguments or "{}",
+                    },
+                }
+            )
+        entry["tool_calls"] = serialized
+    return entry
+
+
+def clear_session(session_id: str) -> None:
+    """Drop in-memory session history (tests / explicit reset)."""
+    _SESSION_MESSAGES.pop(session_id, None)
 
 
 def run_agent_query(query: str, session_id: str = "default_session", **kwargs) -> str:
-    """Executes an agent query using Gemini with tool support and session memory."""
-    client = _get_client()
+    """Execute an agent query via Vultr chat completions with tool support.
 
-    config = types.GenerateContentConfig(
-        system_instruction=get_full_system_instruction(),
-        tools=[execute_sql_query],
-    )
+    Session history is only updated after a successful final assistant answer.
+    Provider failures and tool-round caps leave the prior session untouched so
+    a bad turn cannot poison later chat/digest calls in the same process.
+    """
+    if session_id not in _SESSION_MESSAGES:
+        _SESSION_MESSAGES[session_id] = [
+            {"role": "system", "content": get_full_system_instruction()},
+        ]
 
-    if session_id not in _SESSION_CHATS:
-        _SESSION_CHATS[session_id] = client.chats.create(
-            model="gemini-flash-latest",
-            config=config
-        )
-
-    chat = _SESSION_CHATS[session_id]
+    # Copy so failed / capped turns do not mutate the shared session list.
+    messages: list[dict[str, Any]] = [
+        dict(m) for m in _SESSION_MESSAGES[session_id]
+    ]
+    messages.append({"role": "user", "content": query})
 
     try:
-        response = chat.send_message(query)
-        return _extract_text_safely(response)
+        tool_dispatches = 0
+        for _ in range(MAX_TOOL_ROUNDS):
+            response = chat_completion(
+                messages,
+                tools=AGENT_TOOLS,
+                tool_choice="auto",
+                model=kwargs.get("model") or get_llm_model(),
+            )
+            choice = response.choices[0]
+            message = choice.message
+            tool_calls = list(getattr(message, "tool_calls", None) or [])
+            messages.append(_assistant_message_dict(message))
+
+            if not tool_calls:
+                text = _message_content_text(message)
+                _SESSION_MESSAGES[session_id] = messages
+                return text if text else "Query executed successfully."
+
+            for index, tc in enumerate(tool_calls):
+                if (
+                    index >= MAX_TOOL_CALLS_PER_MESSAGE
+                    or tool_dispatches >= MAX_TOOL_CALLS_PER_TURN
+                ):
+                    result = _TOOL_BUDGET_REFUSAL
+                else:
+                    tool_dispatches += 1
+                    result = _dispatch_tool_call(
+                        tc.function.name,
+                        tc.function.arguments or "{}",
+                    )
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": result,
+                    }
+                )
+
+        return (
+            "Error executing query: tool call limit reached without a final answer. "
+            "Try a narrower question."
+        )
     except Exception as e:
         return f"Error executing query: {str(e)}"
 
 
 def _save_message(session_id: str, role: str, content: str):
     """Helper for manual message logging into session history."""
-    pass
+    if session_id not in _SESSION_MESSAGES:
+        _SESSION_MESSAGES[session_id] = [
+            {"role": "system", "content": get_full_system_instruction()},
+        ]
+    mapped = "assistant" if role in ("model", "assistant") else role
+    _SESSION_MESSAGES[session_id].append({"role": mapped, "content": content})

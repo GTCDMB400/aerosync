@@ -299,7 +299,8 @@ def compare_periods(days: int = 7) -> str:
         return f"Error comparing training periods: {str(e)}"
 
 
-# Register tool definitions for Gemini SDK
+# Controlled parameterized tools (deterministic Python; no model-authored SQL).
+# Prefer these over open SQL when extending the agent tool surface.
 AEROSYNC_TOOLS = [
     get_total_volume,
     get_average_power,
