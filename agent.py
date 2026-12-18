@@ -26,7 +26,8 @@ Owner resolution (single-athlete MVP)
   file (no cross-athlete rows to leak).
 * If ``user_id`` exists: ``AEROSYNC_OWNER_USER_ID`` when set; otherwise inferred
   when exactly one distinct non-NULL ``user_id`` is present. Ambiguous ownership
-  refuses activity queries rather than running unscoped.
+  refuses **all** SQL-tool queries (not only those naming ``activities``) rather
+  than running unscoped against related tables.
 """
 
 import json
@@ -364,14 +365,13 @@ def execute_sql_query(query: str) -> str:
         return "Database error: " + str(exc)
 
     try:
-        if (
-            mode == SCOPE_AMBIGUOUS
-            and re.search(r"\bactivities\b", query, re.IGNORECASE)
-        ):
+        if mode == SCOPE_AMBIGUOUS:
+            # Refuse every statement — related tables (e.g. activity_metrics) must
+            # not run unscoped on the full on-disk DB when ownership is unclear.
             return (
-                "Refused: the owning athlete could not be determined, so activity "
-                "data cannot be queried safely. Set AEROSYNC_OWNER_USER_ID, or use "
-                "a single-athlete database (one user_id, or no user_id column)."
+                "Refused: the owning athlete could not be determined, so the SQL "
+                "tool cannot run safely. Set AEROSYNC_OWNER_USER_ID, or use a "
+                "single-athlete database (one user_id, or no user_id column)."
             )
 
         cursor = conn.cursor()

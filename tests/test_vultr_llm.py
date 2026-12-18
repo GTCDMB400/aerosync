@@ -301,9 +301,18 @@ def test_sql_refuses_ambiguous_multi_owner(
         "CREATE TABLE activities ("
         "id INTEGER PRIMARY KEY, user_id INTEGER, distance_meters REAL)"
     )
+    conn.execute(
+        "CREATE TABLE activity_metrics ("
+        "activity_id INTEGER PRIMARY KEY, training_stress_score REAL)"
+    )
     conn.executemany(
         "INSERT INTO activities (id, user_id, distance_meters) VALUES (?, ?, ?)",
         [(1, 10, 1000.0), (2, 20, 500.0)],
+    )
+    conn.executemany(
+        "INSERT INTO activity_metrics (activity_id, training_stress_score) "
+        "VALUES (?, ?)",
+        [(1, 50.0), (2, 60.0)],
     )
     conn.commit()
     conn.close()
@@ -313,6 +322,15 @@ def test_sql_refuses_ambiguous_multi_owner(
 
     out = agent_mod.execute_sql_query("SELECT COUNT(*) FROM activities")
     assert out.startswith("Refused:")
+
+    # Related tables must also be refused when ownership is ambiguous
+    # (not only statements that mention the activities token).
+    metrics = agent_mod.execute_sql_query(
+        "WITH x AS (SELECT training_stress_score FROM activity_metrics) "
+        "SELECT SUM(training_stress_score) FROM x"
+    )
+    assert metrics.startswith("Refused:")
+    assert "110" not in metrics
 
 
 def test_ask_aerosync_skips_answer_model_on_refusal(
