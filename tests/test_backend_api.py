@@ -5,7 +5,7 @@ from backend.main import app
 client = TestClient(app)
 
 def test_auth_and_profile_flow():
-    login_res = client.post("/api/auth/login", data={"username": "george@aerosync.local", "password": "Gw2012@123"})
+    login_res = client.post("/api/auth/login", data={"username": "athlete@example.test", "password": "test-password-placeholder"})
     assert login_res.status_code == 200
     token = login_res.json()["access_token"]
     
@@ -17,7 +17,7 @@ def test_auth_and_profile_flow():
     assert "created_at" in prof_res.json()
 
 def test_analytics_and_activity_filtering():
-    login_res = client.post("/api/auth/login", data={"username": "george@aerosync.local", "password": "Gw2012@123"})
+    login_res = client.post("/api/auth/login", data={"username": "athlete@example.test", "password": "test-password-placeholder"})
     headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
     
     summary_res = client.get("/api/analytics/summary", headers=headers)
@@ -29,7 +29,7 @@ def test_analytics_and_activity_filtering():
     assert isinstance(act_res.json(), list)
 
 def test_strava_status():
-    login_res = client.post("/api/auth/login", data={"username": "george@aerosync.local", "password": "Gw2012@123"})
+    login_res = client.post("/api/auth/login", data={"username": "athlete@example.test", "password": "test-password-placeholder"})
     headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
     
     res = client.get("/api/strava/status", headers=headers)

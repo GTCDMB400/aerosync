@@ -1,7 +1,7 @@
 import sqlite3
 import os
 
-DB_PATH = "/opt/aerosync/aerosync.db" if os.path.exists("/opt/aerosync/aerosync.db") else "aerosync.db"
+DB_PATH = os.getenv("AEROSYNC_DB_PATH", "aerosync.db")
 
 def init_athlete_profile_table():
     conn = sqlite3.connect(DB_PATH)
@@ -24,7 +24,7 @@ def init_athlete_profile_table():
     if cursor.fetchone()[0] == 0:
         cursor.execute("""
         INSERT INTO athlete_profile (id, name, age, weight_kg, height_cm, ftp, preferred_sports)
-        VALUES (1, 'George Wei', 17, 68.0, 180.0, 250.0, 'swimming,cycling')
+        VALUES (1, 'Athlete', 30, 70.0, 175.0, 200.0, 'swimming,cycling')
         """)
         print("[+] Seeded default athlete profile.")
 

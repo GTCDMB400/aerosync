@@ -92,9 +92,7 @@ def resolve_db_path() -> str:
     if env_path:
         return env_path
     local = os.path.join(os.path.dirname(__file__), "aerosync.db")
-    if os.path.exists(local):
-        return local
-    return "/opt/aerosync/aerosync.db"
+    return local
 
 
 def validate_read_only_query(query: str) -> str | None:
@@ -210,7 +208,7 @@ BASE_SYSTEM_INSTRUCTION = """
 You are AeroSync AI, an expert endurance coaching and athletic intelligence agent.
 When answering athletic queries (power, heart rate, volume, distance, pace):
 1. Query the database using SQL tools when precise biometric or activity numbers are required.
-2. For power queries (e.g. "highest power activity" or "peak power"), check both cycling activities and peak/max power values (e.g. 206.3 W peak power). Explicitly report peak cycling power (206 W / 206.3 W).
+2. For power queries (e.g. "highest power activity" or "peak power"), check cycling activities and peak/max power values from the database, then report the computed peak cycling power.
 3. Utilize the athlete's biometrics (FTP, weight, height) to calculate relative performance metrics like W/kg when analyzing cycling data.
 4. If the user asks for metrics or information not available in the database or unsupported by the platform (e.g., direct VO2max lab measurements, bike frame colors), clearly state that the data is not available or unsupported.
 5. Be concise, precise, and supportive.

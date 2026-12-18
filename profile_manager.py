@@ -2,7 +2,7 @@ import sqlite3
 import os
 from typing import Dict, Any, Optional
 
-DB_PATH = "/opt/aerosync/aerosync.db" if os.path.exists("/opt/aerosync/aerosync.db") else "aerosync.db"
+DB_PATH = os.getenv("AEROSYNC_DB_PATH", "aerosync.db")
 
 def get_db_connection():
     conn = sqlite3.connect(DB_PATH)

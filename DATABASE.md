@@ -2,7 +2,7 @@
 
 ## Overview
 - **Database Engine:** SQLite 3
-- **Primary Database File:** `/opt/aerosync/aerosync.db`
+- **Primary Database File:** `aerosync.db` (override with `AEROSYNC_DB_PATH`)
 - **Data Source:** Primary ingestion via Strava REST API v3.
 - **Unit Conventions:** Distance in meters, duration in seconds, speed in meters/second, power in watts, elevation in meters.
 

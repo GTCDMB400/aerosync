@@ -52,10 +52,10 @@ async def get_athlete_profile():
             "preferred_sports": row[4]
         }
     return {
-        "name": "George",
-        "ftp": 250,
-        "weight_kg": 60,
-        "height_cm": 178,
+        "name": "Athlete",
+        "ftp": 200,
+        "weight_kg": 70,
+        "height_cm": 175,
         "preferred_sports": "cycling, swimming"
     }
 

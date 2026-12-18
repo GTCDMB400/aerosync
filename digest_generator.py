@@ -5,7 +5,7 @@ from typing import Dict, Any
 from profile_manager import get_athlete_profile
 from agent import run_agent_query
 
-DB_PATH = "/opt/aerosync/aerosync.db" if os.path.exists("/opt/aerosync/aerosync.db") else "aerosync.db"
+DB_PATH = os.getenv("AEROSYNC_DB_PATH", "aerosync.db")
 
 def fetch_recent_summary_stats(days: int = 7) -> Dict[str, Any]:
     """Aggregates athletic metrics from aerosync.db over recent activities."""
