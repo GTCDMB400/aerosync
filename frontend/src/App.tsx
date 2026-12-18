@@ -3,10 +3,13 @@ import { Navbar } from './components/Navbar';
 import { AthleteSummary } from './components/AthleteSummary';
 import { ChatInterface } from './components/ChatInterface';
 import SettingsModal from './components/SettingsModal';
+import { LoginForm } from './components/LoginForm';
+import { useAuth } from './context/AuthContext';
 import { fetchAthleteProfile, fetchAthleteDigest } from './services/api';
 import type { AthleteProfile, DigestResponse } from './services/api';
 
 export function App() {
+  const { isAuthenticated, isLoading: authLoading } = useAuth();
   const [activeTab, setActiveTab] = useState<'dashboard' | 'chat'>('dashboard');
   const [profile, setProfile] = useState<AthleteProfile | null>(null);
   const [digest, setDigest] = useState<DigestResponse | null>(null);
@@ -24,22 +27,39 @@ export function App() {
       setProfile(profData);
       setDigest(digestData);
     } catch (err) {
-      console.error("Failed to load dashboard data", err);
+      console.error('Failed to load dashboard data', err);
     } finally {
       setIsLoading(false);
     }
   };
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      setProfile(null);
+      setDigest(null);
+      return;
+    }
     loadData(timeframe);
-  }, [timeframe]);
+  }, [timeframe, isAuthenticated]);
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-400 text-sm">
+        Loading…
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return <LoginForm />;
+  }
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans">
-      <Navbar 
-        profile={profile} 
-        activeTab={activeTab} 
-        setActiveTab={setActiveTab} 
+      <Navbar
+        profile={profile}
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
         onOpenSettings={() => setIsSettingsOpen(true)}
       />
 

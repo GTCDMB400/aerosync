@@ -25,7 +25,7 @@ export const AICoach: React.FC = () => {
 
     try {
       const response = await api.queryAI(userMessage);
-      setMessages((prev) => [...prev, { sender: 'ai', text: response.answer }]);
+      setMessages((prev) => [...prev, { sender: 'ai', text: response.response }]);
     } catch (err: any) {
       setMessages((prev) => [
         ...prev,
