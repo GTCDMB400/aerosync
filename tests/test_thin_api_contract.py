@@ -116,3 +116,31 @@ def test_query_rejects_blank(client: TestClient):
     headers = _login(client)
     res = client.post("/query", json={"query": "   "}, headers=headers)
     assert res.status_code == 422
+
+
+def test_unicode_password_login(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setenv("AEROSYNC_ATHLETE_PASSWORD", "pässwörd-测试")
+    monkeypatch.setenv("JWT_SECRET", "test-jwt-secret-not-for-production")
+    monkeypatch.setenv("AEROSYNC_DB_PATH", str(tmp_path / "u.db"))
+    import main as main_mod
+
+    monkeypatch.setattr(main_mod, "run_agent_query", lambda q: f"STUB:{q}")
+    with TestClient(main_mod.app) as c:
+        ok = c.post("/auth/login", json={"password": "pässwörd-测试"})
+        assert ok.status_code == 200, ok.text
+        bad = c.post("/auth/login", json={"password": "pässwörd-错"})
+        assert bad.status_code == 401
+
+
+def test_cors_origins_drop_wildcard(monkeypatch: pytest.MonkeyPatch):
+    import main as main_mod
+
+    monkeypatch.setenv("CORS_ORIGINS", "*,http://localhost:5173")
+    origins = main_mod._cors_origins()
+    assert "*" not in origins
+    assert "http://localhost:5173" in origins
+
+    monkeypatch.setenv("CORS_ORIGINS", "*")
+    fallback = main_mod._cors_origins()
+    assert "*" not in fallback
+    assert fallback  # never empty

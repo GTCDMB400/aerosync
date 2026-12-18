@@ -71,9 +71,14 @@ export const fetchWithAuth = async (
   });
 
   if (response.status === 401) {
-    localStorage.removeItem('aerosync_token');
-    localStorage.removeItem('aerosync_user');
-    window.dispatchEvent(new Event('aerosync:unauthorized'));
+    // Only clear session if the stored token is still the one this request used.
+    // A late 401 from a pre-login request must not wipe a newer successful login.
+    const current = getAuthToken();
+    if (token && current === token) {
+      localStorage.removeItem('aerosync_token');
+      localStorage.removeItem('aerosync_user');
+      window.dispatchEvent(new Event('aerosync:unauthorized'));
+    }
     throw new Error('Unauthorized');
   }
 

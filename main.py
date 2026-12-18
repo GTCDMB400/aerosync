@@ -43,13 +43,22 @@ def _db_path() -> str:
 def _cors_origins() -> list[str]:
     raw = (os.getenv("CORS_ORIGINS") or "").strip()
     if raw:
-        return [o.strip() for o in raw.split(",") if o.strip()]
-    return [
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:4173",
-        "http://127.0.0.1:4173",
-    ]
+        origins = [o.strip() for o in raw.split(",") if o.strip()]
+    else:
+        origins = [
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:4173",
+            "http://127.0.0.1:4173",
+        ]
+    # Credentials + "*" is unsafe; Starlette would reflect any Origin.
+    filtered = [o for o in origins if o != "*"]
+    if not filtered:
+        return [
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+        ]
+    return filtered
 
 
 app = FastAPI(title="AeroSync Thin API", version="0.1.0")

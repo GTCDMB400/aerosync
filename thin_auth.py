@@ -67,7 +67,11 @@ def verify_athlete_password(password: str) -> bool:
     expected = _athlete_password()
     if not expected:
         return False
-    return secrets.compare_digest(password, expected)
+    # compare_digest on str rejects non-ASCII; compare UTF-8 bytes instead.
+    return secrets.compare_digest(
+        password.encode("utf-8"),
+        expected.encode("utf-8"),
+    )
 
 
 def athlete_password_configured() -> bool:
@@ -100,9 +104,16 @@ def require_athlete(
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise credentials_exception
     try:
+        secret = resolve_jwt_secret()
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="JWT_SECRET must be configured in production",
+        ) from exc
+    try:
         payload = jwt.decode(
             credentials.credentials,
-            resolve_jwt_secret(),
+            secret,
             algorithms=[ALGORITHM],
         )
         if payload.get("sub") != ATHLETE_SUB:
