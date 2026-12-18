@@ -27,3 +27,10 @@ def test_chat_interface_reads_response_field():
     )
     assert "res.response" in chat
     assert "res.answer" not in chat
+
+
+def test_api_ts_401_handles_stale_and_late_tokens():
+    text = API_TS.read_text(encoding="utf-8")
+    assert "requestTokenStillActive" in text
+    assert "storageAlreadyCleared" in text
+    assert "aerosync:unauthorized" in text
