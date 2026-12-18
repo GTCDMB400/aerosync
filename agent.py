@@ -9,20 +9,20 @@ The SQL tool handed to the model is strictly read-only and athlete-scoped:
   * the statement must begin with SELECT or WITH
   * destructive / DDL / transaction keywords are rejected before execution
   * credential tables and other users' profile tables are rejected
-  * the connection is opened in SQLite read-only mode (``mode=ro``), so even a
-    bypass of the checks above cannot mutate the database file
-  * ``activities`` is shadowed by a temporary view filtered to the owning
-    athlete, so model-authored SQL cannot aggregate across users
-  * schema-qualified references such as ``main.activities`` (including quoted
-    and ``WITH`` forms) are rejected so the unfiltered base table cannot be
-    reached when an owner view is active
+  * the on-disk database is opened read-only (``mode=ro`` / URI attach), so the
+    tool cannot mutate the athlete file
+  * when owner scoping applies, activity rows are copied into an ephemeral
+    in-memory database that contains **only** that athlete's ``activities``
+    rows; the source DB is then detached. Schema-qualified names
+    (``main.activities``, brackets, comments) cannot reach other athletes'
+    rows because those rows are not present on the connection at all
   * result sets are capped at ``AEROSYNC_MAX_RESULT_ROWS`` rows (default 200)
 
 Owner resolution (single-athlete MVP)
 -------------------------------------
 * If ``activities`` has no ``user_id`` column (documented local schema), the
-  whole table is treated as the single athlete — queries run read-only without
-  an owner view.
+  whole table is treated as the single athlete — queries run read-only on the
+  file (no cross-athlete rows to leak).
 * If ``user_id`` exists: ``AEROSYNC_OWNER_USER_ID`` when set; otherwise inferred
   when exactly one distinct non-NULL ``user_id`` is present. Ambiguous ownership
   refuses activity queries rather than running unscoped.
@@ -128,19 +128,6 @@ def resolve_db_path() -> str:
     return os.path.join(os.path.dirname(__file__), "aerosync.db")
 
 
-#: Matches schema-qualified activities table refs that bypass the TEMP VIEW
-#: (e.g. main.activities, "main"."activities", main . activities).
-_SCHEMA_QUALIFIED_ACTIVITIES = re.compile(
-    r"""(?ix)
-    (?:
-        (?:["`]?main["`]?)
-        \s*\.\s*
-        (?:["`]?activities["`]?)
-    )
-    """
-)
-
-
 def validate_read_only_query(query: str) -> str | None:
     """Return an error message if `query` is not a single read-only SELECT.
 
@@ -170,14 +157,6 @@ def validate_read_only_query(query: str) -> str | None:
         if re.search(r"\b" + re.escape(table) + r"\b", lowered):
             return ("Rejected: access to '" + table + "' is not permitted by the "
                     "AeroSync read-only query boundary.")
-
-    # Owner TEMP VIEW only shadows the unqualified name `activities`. Block
-    # schema-qualified paths to the permanent base table (Security Reviewer).
-    if _SCHEMA_QUALIFIED_ACTIVITIES.search(stripped):
-        return (
-            "Rejected: schema-qualified 'main.activities' is not permitted — "
-            "use the unqualified 'activities' name (owner-scoped when applicable)."
-        )
     return None
 
 
@@ -258,20 +237,53 @@ def resolve_activity_scope(conn) -> tuple[int | None, str]:
     return None, SCOPE_AMBIGUOUS
 
 
+def _probe_activity_scope(db_path: str) -> tuple[int | None, str]:
+    """Read ownership metadata from a short-lived read-only connection."""
+    probe = sqlite3.connect("file:" + db_path + "?mode=ro", uri=True)
+    try:
+        return resolve_activity_scope(probe)
+    finally:
+        probe.close()
+
+
+def _owner_scoped_memory_connection(db_path: str, owner: int):
+    """Build an in-memory DB containing only ``owner``'s activity rows.
+
+    The on-disk database is attached read-only, filtered into a local
+    ``activities`` table, then detached. After detach, no connection handle
+    can reach other athletes' rows via ``main.activities``, brackets, or
+    comment-splitting tricks — those rows are simply not loaded.
+    """
+    mem = sqlite3.connect(":memory:")
+    # `owner` is an int — safe to interpolate into the AS SELECT.
+    uri = "file:" + db_path + "?mode=ro"
+    mem.execute("ATTACH DATABASE ? AS _aerosync_src", (uri,))
+    try:
+        mem.execute(
+            "CREATE TABLE activities AS "
+            "SELECT * FROM _aerosync_src.activities WHERE user_id = "
+            + str(int(owner))
+        )
+    finally:
+        mem.execute("DETACH DATABASE _aerosync_src")
+    # Ephemeral clone is query-only from the tool's perspective.
+    mem.execute("PRAGMA query_only = ON")
+    return mem
+
+
 def open_scoped_connection(db_path):
-    """Open `db_path` read-only; shadow activities with an owner view when scoped.
+    """Open a connection safe for model-authored SELECTs.
+
+    * ``SCOPE_OWNER`` — in-memory filtered clone (base file detached).
+    * otherwise — read-only URI open of ``db_path``.
 
     Returns ``(conn, owner_id_or_None, scope_mode)``.
     """
-    conn = sqlite3.connect("file:" + db_path + "?mode=ro", uri=True)
-    owner, mode = resolve_activity_scope(conn)
+    owner, mode = _probe_activity_scope(db_path)
     if mode == SCOPE_OWNER and owner is not None:
-        # `owner` is an int, so it cannot carry SQL injection. SQLite does not
-        # permit bound parameters inside a view definition.
-        conn.execute(
-            "CREATE TEMP VIEW activities AS "
-            "SELECT * FROM main.activities WHERE user_id = " + str(int(owner))
-        )
+        return _owner_scoped_memory_connection(db_path, owner), owner, mode
+
+    conn = sqlite3.connect("file:" + db_path + "?mode=ro", uri=True)
     return conn, owner, mode
 
 

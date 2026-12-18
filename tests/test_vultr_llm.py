@@ -339,28 +339,7 @@ def test_ask_aerosync_skips_answer_model_on_refusal(
     assert calls == []
 
 
-def test_validate_rejects_schema_qualified_activities():
-    import agent as agent_mod
-
-    cases = [
-        "SELECT * FROM main.activities",
-        "SELECT id FROM MAIN.ACTIVITIES",
-        'SELECT * FROM "main"."activities"',
-        "SELECT * FROM `main`.`activities`",
-        "SELECT * FROM main . activities",
-        "WITH x AS (SELECT * FROM main.activities) SELECT * FROM x",
-    ]
-    for sql in cases:
-        err = agent_mod.validate_read_only_query(sql)
-        assert err is not None, sql
-        assert "main.activities" in err.lower() or "schema-qualified" in err.lower()
-
-
-def test_main_activities_cannot_bypass_owner_view(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
-):
-    """Schema-qualified base table must not leak other athletes' rows."""
-    import agent as agent_mod
+def _seed_multi_owner_db(tmp_path):
     import sqlite3
 
     db = tmp_path / "bypass.db"
@@ -375,14 +354,34 @@ def test_main_activities_cannot_bypass_owner_view(
     )
     conn.commit()
     conn.close()
+    return db
 
+
+def test_owner_scope_hides_other_athletes_structurally(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+):
+    """Filtered memory clone: any activities accessor sees only the owner."""
+    import agent as agent_mod
+
+    db = _seed_multi_owner_db(tmp_path)
     monkeypatch.setenv("AEROSYNC_DB_PATH", str(db))
     monkeypatch.setenv("AEROSYNC_OWNER_USER_ID", "10")
 
-    bypass = agent_mod.execute_sql_query("SELECT COUNT(*) FROM main.activities")
-    assert bypass.startswith("Rejected:")
-    assert "9999" not in bypass
-
-    ok = agent_mod.execute_sql_query("SELECT COUNT(*) FROM activities")
-    assert ok.startswith("Columns:")
-    assert "(1," in ok or "(1,)" in ok
+    # Bypass spellings that defeated TEMP VIEW + narrow denylist.
+    cases = [
+        "SELECT COUNT(*), SUM(distance_meters) FROM activities",
+        "SELECT COUNT(*), SUM(distance_meters) FROM main.activities",
+        "SELECT COUNT(*), SUM(distance_meters) FROM main.[activities]",
+        "SELECT COUNT(*), SUM(distance_meters) FROM [main].[activities]",
+        "SELECT COUNT(*), SUM(distance_meters) FROM main./*x*/activities",
+        "SELECT COUNT(*), SUM(distance_meters) FROM main--comment\n.activities",
+        'SELECT COUNT(*), SUM(distance_meters) FROM "main"."activities"',
+        "WITH x AS (SELECT distance_meters FROM main.[activities]) "
+        "SELECT COUNT(*), SUM(distance_meters) FROM x",
+    ]
+    for sql in cases:
+        out = agent_mod.execute_sql_query(sql)
+        assert out.startswith("Columns:"), (sql, out)
+        assert "9999" not in out, (sql, out)
+        # One owner row, sum distance 100.0
+        assert "(1," in out or "(1, 100" in out, (sql, out)
