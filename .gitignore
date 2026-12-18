@@ -1,0 +1,45 @@
+# Virtual environment / caches
+venv/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / frontend build
+node_modules/
+frontend/node_modules/
+frontend/dist/
+dist/
+build/
+
+# Databases & athlete data
+*.db
+*.db.*
+*.sqlite3
+*.sqlite
+*.gpx
+*.fit
+*.tcx
+
+# Secrets & environment
+.env
+.env.*
+!.env.example
+!**/.env.example
+tokens.json
+client_secret.txt
+*secret*
+*.pem
+*.key
+
+# Logs & backups
+*.log
+aerosync_backup_*/
+frontend_backup_*/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
