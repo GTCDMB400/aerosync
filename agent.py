@@ -317,13 +317,21 @@ def clear_session(session_id: str) -> None:
 
 
 def run_agent_query(query: str, session_id: str = "default_session", **kwargs) -> str:
-    """Execute an agent query via Vultr chat completions with tool support."""
+    """Execute an agent query via Vultr chat completions with tool support.
+
+    Session history is only updated after a successful final assistant answer.
+    Provider failures and tool-round caps leave the prior session untouched so
+    a bad turn cannot poison later chat/digest calls in the same process.
+    """
     if session_id not in _SESSION_MESSAGES:
         _SESSION_MESSAGES[session_id] = [
             {"role": "system", "content": get_full_system_instruction()},
         ]
 
-    messages = _SESSION_MESSAGES[session_id]
+    # Copy so failed / capped turns do not mutate the shared session list.
+    messages: list[dict[str, Any]] = [
+        dict(m) for m in _SESSION_MESSAGES[session_id]
+    ]
     messages.append({"role": "user", "content": query})
 
     try:
@@ -341,6 +349,7 @@ def run_agent_query(query: str, session_id: str = "default_session", **kwargs) -
             tool_calls = getattr(message, "tool_calls", None) or []
             if not tool_calls:
                 text = _message_content_text(message)
+                _SESSION_MESSAGES[session_id] = messages
                 return text if text else "Query executed successfully."
 
             for tc in tool_calls:

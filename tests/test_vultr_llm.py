@@ -161,3 +161,65 @@ def test_agent_tool_map_is_controlled():
 
     assert set(agent_mod.AGENT_TOOL_MAP.keys()) == {"execute_sql_query"}
     assert "execute_sql_query" in agent_mod.AGENT_TOOLS[0]["function"]["name"]
+
+
+def test_failed_turn_does_not_poison_session(monkeypatch: pytest.MonkeyPatch):
+    import agent as agent_mod
+
+    session = "poison_check"
+    agent_mod._SESSION_MESSAGES[session] = [
+        {"role": "system", "content": "sys"},
+    ]
+    before = list(agent_mod._SESSION_MESSAGES[session])
+
+    def boom(*_a, **_k):
+        raise RuntimeError("provider down")
+
+    monkeypatch.setattr(agent_mod, "chat_completion", boom)
+    out = agent_mod.run_agent_query("hi", session_id=session)
+    assert out.startswith("Error executing query:")
+    assert agent_mod._SESSION_MESSAGES[session] == before
+
+
+def test_tool_cap_does_not_poison_session(monkeypatch: pytest.MonkeyPatch):
+    import agent as agent_mod
+
+    session = "cap_check"
+    agent_mod._SESSION_MESSAGES[session] = [
+        {"role": "system", "content": "sys"},
+    ]
+    before = list(agent_mod._SESSION_MESSAGES[session])
+    tool_call = SimpleNamespace(
+        id="call_cap",
+        function=SimpleNamespace(
+            name="execute_sql_query",
+            arguments=json.dumps({"query": "SELECT 1"}),
+        ),
+    )
+
+    monkeypatch.setattr(agent_mod, "MAX_TOOL_ROUNDS", 1)
+    monkeypatch.setattr(
+        agent_mod,
+        "chat_completion",
+        lambda *a, **k: _fake_response(_fake_message(content="", tool_calls=[tool_call])),
+    )
+    monkeypatch.setattr(agent_mod, "execute_sql_query", lambda q: "ok")
+
+    out = agent_mod.run_agent_query("loop?", session_id=session)
+    assert "tool call limit" in out.lower()
+    assert agent_mod._SESSION_MESSAGES[session] == before
+
+
+def test_ai_query_execute_query_uses_guarded_path(monkeypatch: pytest.MonkeyPatch):
+    import ai_query
+
+    called = {}
+
+    def fake_guarded(sql: str) -> str:
+        called["sql"] = sql
+        return "Rejected: only read-only SELECT queries are permitted."
+
+    monkeypatch.setattr(ai_query, "execute_sql_query", fake_guarded)
+    out = ai_query.execute_query("DELETE FROM activities")
+    assert called["sql"] == "DELETE FROM activities"
+    assert "Rejected" in out

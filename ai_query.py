@@ -6,8 +6,6 @@ the older two-step generate-SQL then summarize flow on the same Vultr client.
 
 from __future__ import annotations
 
-import os
-import sqlite3
 from pathlib import Path
 
 from llm_client import chat_completion, get_llm_model
@@ -22,6 +20,10 @@ try:
         load_dotenv()
 except ImportError:
     pass
+
+# Reuse the agent Phase 0 read-only / owner-scoped SQL boundary (never run
+# model-authored SQL on a writable connection).
+from agent import execute_sql_query
 
 # Database schema summary so the AI knows what columns exist
 DB_SCHEMA = """
@@ -66,17 +68,8 @@ User Question: {user_question}
 
 
 def execute_query(sql: str):
-    db_path = (os.getenv("AEROSYNC_DB_PATH") or "").strip() or "aerosync.db"
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
-    try:
-        cursor.execute(sql)
-        results = cursor.fetchall()
-        conn.close()
-        return results
-    except Exception as e:
-        conn.close()
-        return f"SQL Error: {e}"
+    """Run model-generated SQL only through the guarded read-only agent path."""
+    return execute_sql_query(sql)
 
 
 def ask_aerosync(question: str):
