@@ -1,0 +1,124 @@
+# Day 1 MVP Development Log
+
+## Objective
+
+Build the first working backend and AI analysis pipeline.
+
+---
+
+# Completed
+
+## Strava Integration
+
+Implemented:
+
+- OAuth authentication
+- Historical activity import
+- API pagination
+- Token handling
+
+---
+
+## Database
+
+Created:
+
+SQLite fitness database.
+
+Stored:
+
+- Distance
+- Moving time
+- Elevation
+- Heart rate
+- Power metrics
+
+---
+
+## AI Query Engine
+
+Integrated:
+
+Google Gemini API.
+
+Flow:
+
+User question
+
+↓
+
+Gemini generates SQL
+
+↓
+
+SQLite executes query
+
+↓
+
+AI explains result
+
+---
+
+# Problems Encountered
+
+## OAuth Issues
+
+Problem:
+
+Missing activity permissions.
+
+Solution:
+
+Requested correct Strava scopes.
+
+---
+
+## Python Environment Issues
+
+Problem:
+
+Ubuntu prevented global package installation.
+
+Solution:
+
+Created isolated virtual environment.
+
+---
+
+## API Model Issues
+
+Problem:
+
+Old model names returned errors.
+
+Solution:
+
+Checked available models and updated configuration.
+
+---
+
+# Verification
+
+Test:
+
+"What is my average power output on rides?"
+
+Generated SQL:
+
+```sql
+SELECT AVG(average_watts)
+FROM activities
+WHERE sport_type='Ride';
+```
+
+Result:
+
+130.64 watts.
+
+---
+
+# Day 1 Achievement
+
+The core AeroSync AI loop works:
+
+Strava → Database → AI → Answer
